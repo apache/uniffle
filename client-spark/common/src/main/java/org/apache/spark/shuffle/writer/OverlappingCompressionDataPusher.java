@@ -17,6 +17,7 @@
 
 package org.apache.spark.shuffle.writer;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -25,8 +26,6 @@ import java.util.concurrent.Executors;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.spark.shuffle.RssSparkConfig;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import org.apache.uniffle.client.api.ShuffleWriteClient;
 import org.apache.uniffle.client.impl.FailedBlockSendTracker;
@@ -39,8 +38,6 @@ import org.apache.uniffle.common.util.ThreadUtils;
  * The extension of {@link DataPusher} is used only when the overlapping compression is activated.
  */
 public class OverlappingCompressionDataPusher extends DataPusher {
-  private static final Logger LOG = LoggerFactory.getLogger(OverlappingCompressionDataPusher.class);
-
   private final ExecutorService compressionThreadPool;
 
   public OverlappingCompressionDataPusher(
@@ -106,6 +103,15 @@ public class OverlappingCompressionDataPusher extends DataPusher {
               // Step 2: forward to the parent class's send method
               return super.send(processedEvent);
             });
+  }
+
+  @Override
+  public void close() throws IOException {
+    try {
+      ThreadUtils.shutdownThreadPool(compressionThreadPool, 5);
+    } finally {
+      super.close();
+    }
   }
 
   public static boolean isEnabled(RssConf rssConf) {
