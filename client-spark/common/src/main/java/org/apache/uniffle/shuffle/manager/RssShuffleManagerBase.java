@@ -1266,17 +1266,17 @@ public abstract class RssShuffleManagerBase implements RssShuffleManagerInterfac
     if (heartBeatScheduledExecutorService != null) {
       heartBeatScheduledExecutorService.shutdownNow();
     }
-    if (shuffleWriteClient != null) {
-      // Unregister shuffle before closing shuffle write client.
-      shuffleWriteClient.unregisterShuffle(getAppId());
-      shuffleWriteClient.close();
-    }
     if (dataPusher != null) {
       try {
         dataPusher.close();
       } catch (IOException e) {
         LOG.warn("Errors on closing data pusher", e);
       }
+    }
+    if (shuffleWriteClient != null) {
+      // Unregister shuffle before closing shuffle write client.
+      shuffleWriteClient.unregisterShuffle(getAppId());
+      shuffleWriteClient.close();
     }
 
     if (shuffleManagerServer != null) {
