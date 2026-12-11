@@ -97,16 +97,24 @@ public class ThreadUtils {
     return Executors.newCachedThreadPool(getThreadFactory(factoryName));
   }
 
-  public static void shutdownThreadPool(ExecutorService threadPool, int waitSec)
-      throws InterruptedException {
+  /** If interrupted while waiting, requests immediate shutdown and restores the interrupt flag. */
+  public static void shutdownThreadPool(ExecutorService threadPool, int waitSec) {
     if (threadPool == null) {
       return;
     }
     threadPool.shutdown();
-    if (!threadPool.awaitTermination(waitSec, TimeUnit.SECONDS)) {
-      threadPool.shutdownNow();
+    try {
       if (!threadPool.awaitTermination(waitSec, TimeUnit.SECONDS)) {
-        LOGGER.warn("Thread pool don't stop gracefully.");
+        threadPool.shutdownNow();
+        if (!threadPool.awaitTermination(waitSec, TimeUnit.SECONDS)) {
+          LOGGER.warn("Thread pool don't stop gracefully.");
+        }
+      }
+    } catch (InterruptedException e) {
+      try {
+        threadPool.shutdownNow();
+      } finally {
+        Thread.currentThread().interrupt();
       }
     }
   }

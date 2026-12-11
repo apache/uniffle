@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class ThreadUtilsTest {
 
   @Test
-  public void shutdownThreadPoolTest() throws InterruptedException {
+  public void shutdownThreadPoolTest() {
     ExecutorService executorService = Executors.newFixedThreadPool(2);
     AtomicBoolean finished = new AtomicBoolean(false);
     AtomicBoolean interrupted = new AtomicBoolean(false);

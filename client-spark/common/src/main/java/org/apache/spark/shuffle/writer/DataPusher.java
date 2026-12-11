@@ -251,12 +251,6 @@ public class DataPusher implements Closeable {
 
   @Override
   public void close() throws IOException {
-    if (executorService != null) {
-      try {
-        ThreadUtils.shutdownThreadPool(executorService, 5);
-      } catch (InterruptedException interruptedException) {
-        LOGGER.error("Errors on shutdown thread pool of [{}].", this.getClass().getSimpleName());
-      }
-    }
+    ThreadUtils.shutdownThreadPool(executorService, 5);
   }
 }
