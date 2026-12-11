@@ -291,6 +291,7 @@ public class RssUtilsTest {
         "local-1699999999999",
         "job_1699999999999_0001",
         "app@RemoteMerge",
+        " app-1",
         "app with space"
       })
   public void testValidAppId(String appId) {
@@ -308,6 +309,8 @@ public class RssUtilsTest {
         "...",
         ".. ",
         ".hidden",
+        "  .hidden",
+        "\u2003.hidden",
         "../app",
         "a/../../app",
         "/app",

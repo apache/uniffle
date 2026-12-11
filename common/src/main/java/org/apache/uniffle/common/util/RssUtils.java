@@ -323,9 +323,9 @@ public class RssUtils {
     if (StringUtils.isBlank(appId) || appId.length() > MAX_APP_ID_LENGTH) {
       return false;
     }
-    // A leading dot is rejected as well, because some file systems drop trailing dots and
-    // spaces and would turn an id like ".. " into "..".
-    if (appId.startsWith(".")
+    // Some file systems drop leading spaces and trailing dots or spaces, so check for a leading
+    // dot after skipping whitespace. Keep using the original appId for the other checks.
+    if (StringUtils.stripStart(appId, null).startsWith(".")
         || appId.indexOf('/') >= 0
         || appId.indexOf('\\') >= 0
         || containsIsoControl(appId)) {
