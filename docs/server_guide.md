@@ -94,6 +94,7 @@ This document will introduce how to deploy Uniffle shuffle servers.
 | rss.server.memory.shuffle.lowWaterMark.percentage        | 25.0                                                                   | Threshold of keep data in memory, percentage of rss.server.buffer.capacity                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | rss.server.read.buffer.capacity                          | -1                                                                     | Max size of buffer for reading data. If negative, JVM heap size * read.buffer.ratio is used                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | rss.server.read.buffer.capacity.ratio                    | 0.1                                                                    | when `rss.server.read.buffer.capacity`=-1, then read buffer capacity is JVM heap size or off-heap size(when enabling Netty) * ratio                                                                                                                                                                                                                                                                                                                                                                                               |
+| rss.server.index.cache.expire.ms | 60000 | Expire shared index snapshots after this many milliseconds without readers. Idle snapshots are cleaned periodically and on access. |
 | rss.server.heartbeat.interval                            | 10000                                                                  | Heartbeat interval to Coordinator (ms)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | rss.server.netty.metrics.pendingTaskNumPollingIntervalMs | 10000                                                                  | How often to collect Netty pending tasks number metrics (in milliseconds)                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | rss.server.flush.localfile.threadPool.size               | 10                                                                     | Thread pool for flush data to local file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -271,3 +272,44 @@ In this case, you can set the following parameters to allow mimalloc to return m
 ```
 export MIMALLOC_PURGE_DELAY=0
 ```
+
+### Shared gRPC shuffle index snapshots
+
+Concurrent gRPC reads of the same partition range and index length share one immutable heap array.
+Each request receives its own read-only buffer view. A concurrent cache miss performs only one load;
+composite indexes are read directly into the final shared array instead of allocating per-file copies
+and then another merged array. The Netty file-region transfer path is unchanged.
+
+The cache holds one current entry per partition range. For the same index file, it reloads only when
+the complete-record length changes, or after cache expiry/eviction. File paths, offsets and ordering
+are also compared for composite indexes. It does not track timestamps, file identities or historical
+versions. This relies on local shuffle files being append-only within an application/shuffle
+lifecycle; rewriting or replacing a file with the same length requires explicit cache invalidation.
+Data-file length and storage IDs are obtained anew for each response. An in-progress append may
+return a complete prefix, as with the existing index read protocol. Requests already sending an old
+array keep their references until completion; that array is no longer available for cache lookups.
+
+Application/shuffle cleanup removes corresponding cache entries under the existing application lock.
+Index snapshots use the existing `ShuffleBufferManager` read memory budget (`readCapacity`), shared
+with other reads, with no separate cache capacity. The budget is configured through
+`rss.server.read.buffer.capacity` or calculated using `rss.server.read.buffer.capacity.ratio`.
+Each snapshot reserves its actual index byte length before loading; cache hits reuse that
+reservation. Index responses wrap the immutable cached array directly. The gRPC Netty allocator
+builds per-response composite views referencing that same array, with independent reader indices.
+Only protobuf staging bytes and framing metadata are copied. The large index payload is not copied
+into a private full-size gRPC send buffer for each request. Compression is disabled for these
+responses, since compressed output cannot share the original bytes. The protobuf wire format and
+client API are unchanged.
+
+There is no index send waiting queue or per-response full-index reservation. Cache misses still
+reserve the actual snapshot size through the existing read budget. Each RPC keeps its snapshot lease
+until transport completion or cancellation; application cleanup/cache eviction removes the cache's
+reference, and active RPCs keep the immutable data alive. Netty slices additionally retain their
+backing array until the transport releases them.
+
+This is application-level sharing, not end-to-end socket zero-copy. HTTP/2 framing, flow-control
+windows, TLS (if enabled), and socket writes still consume per-connection memory. Netty may copy
+heap slices into direct buffers when writing eligible HTTP/2 frames. The shared allocator applies
+only to the exact immutable index array within the index serialization scope; other RPCs use the
+normal allocator. The optimization is covered by real gRPC/Netty transport tests and must be
+revalidated when upgrading gRPC/Protobuf/Netty.

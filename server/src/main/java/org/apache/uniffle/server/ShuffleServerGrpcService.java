@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
 
@@ -36,6 +37,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.UnsafeByteOperations;
 import io.grpc.Context;
 import io.grpc.Status;
+import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import io.netty.buffer.ByteBuf;
 import org.apache.commons.lang3.StringUtils;
@@ -50,7 +52,6 @@ import org.apache.uniffle.common.ReconfigurableRegistry;
 import org.apache.uniffle.common.RemoteStorageInfo;
 import org.apache.uniffle.common.ShuffleDataDistributionType;
 import org.apache.uniffle.common.ShuffleDataResult;
-import org.apache.uniffle.common.ShuffleIndexResult;
 import org.apache.uniffle.common.ShufflePartitionedBlock;
 import org.apache.uniffle.common.ShufflePartitionedData;
 import org.apache.uniffle.common.audit.RpcAuditContext;
@@ -66,6 +67,7 @@ import org.apache.uniffle.common.rpc.ClientContextServerInterceptor;
 import org.apache.uniffle.common.rpc.StatusCode;
 import org.apache.uniffle.common.util.BlockIdLayout;
 import org.apache.uniffle.common.util.ByteBufUtils;
+import org.apache.uniffle.common.util.GrpcSharedBufferAllocator;
 import org.apache.uniffle.common.util.OutputUtils;
 import org.apache.uniffle.common.util.RssUtils;
 import org.apache.uniffle.proto.RssProtos;
@@ -1209,7 +1211,9 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
   public void getLocalShuffleIndex(
       GetLocalShuffleIndexRequest request,
       StreamObserver<GetLocalShuffleIndexResponse> responseObserver) {
-    try (ServerRpcAuditContext auditContext = createAuditContext("getLocalShuffleIndex")) {
+    ServerRpcAuditContext auditContext = createAuditContext("getLocalShuffleIndex");
+    boolean auditHandedToSender = false;
+    try {
       String appId = request.getAppId();
       int shuffleId = request.getShuffleId();
       int partitionId = request.getPartitionId();
@@ -1251,37 +1255,29 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
       if (storage != null) {
         storage.updateReadMetrics(new StorageReadMetrics(appId, shuffleId));
       }
-      // Index file is expected small size and won't cause oom problem with the assumed size. An
-      // index
-      // segment is 40B,
-      // with the default size - 2MB, it can support 50k blocks for shuffle data.
-      long assumedFileSize =
-          shuffleServer
-              .getShuffleServerConf()
-              .getLong(ShuffleServerConf.SERVER_SHUFFLE_INDEX_SIZE_HINT);
-      if (shuffleServer.getShuffleBufferManager().requireReadMemory(assumedFileSize)) {
-        ShuffleIndexResult shuffleIndexResult = null;
+      ShuffleIndexCache.Lease index = null;
+      boolean handedToSender = false;
+      ShuffleServerMetrics.gaugeReadLocalIndexFileThreadNum.inc();
+      try {
+        final long start = System.currentTimeMillis();
         try {
-          final long start = System.currentTimeMillis();
-          shuffleIndexResult =
+          index =
               shuffleServer
                   .getShuffleTaskManager()
-                  .getShuffleIndex(
+                  .getCachedShuffleIndex(
                       appId, shuffleId, partitionId, partitionNumPerRange, partitionNum);
-
-          ByteBuffer data = shuffleIndexResult.getIndexData();
+          ByteBuffer data = index.getIndexData();
+          reply =
+              GetLocalShuffleIndexResponse.newBuilder()
+                  .setStatus(status.toProto())
+                  .setRetMsg(msg)
+                  .setIndexData(UnsafeByteOperations.unsafeWrap(index.getIndexBytes()))
+                  .setDataFileLen(index.getDataFileLen())
+                  .addAllStorageIds(
+                      Arrays.stream(index.getStorageIds()).boxed().collect(Collectors.toList()))
+                  .build();
           ShuffleServerMetrics.counterTotalReadDataSize.inc(data.remaining());
           ShuffleServerMetrics.counterTotalReadLocalIndexFileSize.inc(data.remaining());
-          ShuffleServerMetrics.gaugeReadLocalIndexFileThreadNum.inc();
-          ShuffleServerMetrics.gaugeReadLocalIndexFileBufferSize.inc(assumedFileSize);
-          GetLocalShuffleIndexResponse.Builder builder =
-              GetLocalShuffleIndexResponse.newBuilder().setStatus(status.toProto()).setRetMsg(msg);
-          builder.setIndexData(UnsafeByteOperations.unsafeWrap(data));
-          builder.setDataFileLen(shuffleIndexResult.getDataFileLen());
-          builder.addAllStorageIds(
-              Arrays.stream(shuffleIndexResult.getStorageIds())
-                  .boxed()
-                  .collect(Collectors.toList()));
           long readTime = System.currentTimeMillis() - start;
           shuffleServer
               .getGrpcMetrics()
@@ -1291,15 +1287,21 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
               readTime,
               data.remaining(),
               requestInfo);
-          auditContext.withReturnValue("len=" + shuffleIndexResult.getDataFileLen());
-          reply = builder.build();
-        } catch (FileNotFoundException indexFileNotFoundException) {
-          LOG.warn(
-              "Index file for {} is not found, maybe the data has been flushed to cold storage "
-                  + "or still in memory buffer pool.",
-              requestInfo,
-              indexFileNotFoundException);
+          auditContext.withReturnValue("len=" + index.getDataFileLen());
+        } catch (FileNotFoundException
+            | java.io.FileNotFoundException
+            | java.nio.file.NoSuchFileException e) {
+          LOG.warn("Index file for {} is not found", requestInfo, e);
           reply = GetLocalShuffleIndexResponse.newBuilder().setStatus(status.toProto()).build();
+        } catch (NoBufferException e) {
+          status = StatusCode.NO_BUFFER;
+          msg = e.getMessage();
+          LOG.warn("{} for {}", msg, requestInfo);
+          reply =
+              GetLocalShuffleIndexResponse.newBuilder()
+                  .setStatus(status.toProto())
+                  .setRetMsg(msg)
+                  .build();
         } catch (Exception e) {
           status = StatusCode.INTERNAL_ERROR;
           msg = "Error happened when get shuffle index for " + requestInfo + ", " + e.getMessage();
@@ -1309,27 +1311,63 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
                   .setStatus(status.toProto())
                   .setRetMsg(msg)
                   .build();
-        } finally {
-          if (shuffleIndexResult != null) {
-            shuffleIndexResult.release();
-            ShuffleServerMetrics.gaugeReadLocalIndexFileThreadNum.dec();
-            ShuffleServerMetrics.gaugeReadLocalIndexFileBufferSize.dec(assumedFileSize);
-          }
-          shuffleServer.getShuffleBufferManager().releaseReadMemory(assumedFileSize);
         }
-      } else {
-        status = StatusCode.NO_BUFFER;
-        msg = "Can't require memory to get shuffle index";
-        LOG.warn("{} for {}", msg, requestInfo);
-        reply =
-            GetLocalShuffleIndexResponse.newBuilder()
-                .setStatus(status.toProto())
-                .setRetMsg(msg)
-                .build();
+        auditContext.withStatusCode(status);
+        if (index != null && status == StatusCode.SUCCESS) {
+          handedToSender = true;
+          auditHandedToSender = true;
+          sendSharedIndex(index, reply, responseObserver, auditContext);
+        } else {
+          responseObserver.onNext(reply);
+          responseObserver.onCompleted();
+        }
+      } finally {
+        ShuffleServerMetrics.gaugeReadLocalIndexFileThreadNum.dec();
+        if (!handedToSender && index != null) {
+          index.close();
+        }
       }
-      auditContext.withStatusCode(status);
-      responseObserver.onNext(reply);
-      responseObserver.onCompleted();
+    } finally {
+      if (!auditHandedToSender) {
+        auditContext.close();
+      }
+    }
+  }
+
+  private void sendSharedIndex(
+      ShuffleIndexCache.Lease lease,
+      GetLocalShuffleIndexResponse response,
+      StreamObserver<GetLocalShuffleIndexResponse> observer,
+      ServerRpcAuditContext audit) {
+    AtomicBoolean released = new AtomicBoolean();
+    Runnable release =
+        () -> {
+          if (released.compareAndSet(false, true)) {
+            lease.close();
+            audit.close();
+          }
+        };
+    boolean transportObserver = observer instanceof ServerCallStreamObserver;
+    if (transportObserver) {
+      ServerCallStreamObserver<GetLocalShuffleIndexResponse> call =
+          (ServerCallStreamObserver<GetLocalShuffleIndexResponse>) observer;
+      call.setOnCloseHandler(release);
+      call.setOnCancelHandler(release);
+      // Compressed output cannot refer to the original shared bytes.
+      call.setMessageCompression(false);
+      if (call.isCancelled()) {
+        release.run();
+        return;
+      }
+    }
+    try (GrpcSharedBufferAllocator.Scope ignored =
+        GrpcSharedBufferAllocator.share(lease.getIndexBytes())) {
+      observer.onNext(response);
+      observer.onCompleted();
+    } finally {
+      if (!transportObserver) {
+        release.run();
+      }
     }
   }
 
