@@ -106,6 +106,11 @@ public class HybridStorageManager implements StorageManager {
   }
 
   @Override
+  public Runnable prepareRemoteStorage(String appId, RemoteStorageInfo remoteStorageInfo) {
+    return coldStorageManager.prepareRemoteStorage(appId, remoteStorageInfo);
+  }
+
+  @Override
   public Storage selectStorage(ShuffleDataFlushEvent event) {
     return selectStorageManager(event).selectStorage(event);
   }

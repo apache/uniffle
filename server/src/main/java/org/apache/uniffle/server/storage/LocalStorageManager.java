@@ -17,6 +17,7 @@
 
 package org.apache.uniffle.server.storage;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -423,8 +424,8 @@ public class LocalStorageManager extends SingleStorageManager {
                         StorageType.LOCALFILE.name(), new Configuration()));
         String[] deletePaths = new String[storageBasePaths.size()];
         for (int i = 0; i < storageBasePaths.size(); i++) {
-          deletePaths[i] =
-              ShuffleStorageUtils.getFullShuffleDataFolder(storageBasePaths.get(i), appId);
+          // The name comes from the storage directory listing and may predate appId validation.
+          deletePaths[i] = new File(storageBasePaths.get(i), appId).getPath();
         }
         deleteHandler.delete(deletePaths, appId, UNKNOWN_USER_NAME);
       }

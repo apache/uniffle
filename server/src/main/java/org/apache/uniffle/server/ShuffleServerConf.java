@@ -176,6 +176,19 @@ public class ShuffleServerConf extends RssBaseConf {
                   + "removing all associated files and recording the deletion of the entire application ID or shuffle ID. "
                   + "For a write operation, it includes the size of the data written, the storage type and the specific disk to which it is written "
                   + "(for instance, in scenarios where multiple local disks are mounted).");
+  public static final ConfigOption<List<String>> SERVER_REMOTE_STORAGE_ALLOWED_PATHS =
+      ConfigOptions.key("rss.server.remote.storage.allowed.paths")
+          .stringType()
+          .asList()
+          .noDefaultValue()
+          .withDescription(
+              "The remote storage paths that the shuffle server is allowed to access, separated by ','. "
+                  + "Each must specify a scheme and authority, such as hdfs://nameservice1/rss. "
+                  + "Local file paths omit the authority, as in file:///rss. "
+                  + "A register request with a remote storage path outside these paths is rejected, "
+                  + "so it's usually set to the same value as rss.coordinator.remote.storage.path of the coordinator. "
+                  + "The implementation of a file system is decided by the hadoop conf of the server, "
+                  + "fs.*.impl sent by a request is ignored.");
   public static final ConfigOption<Boolean> SERVER_RPC_AUDIT_LOG_ENABLED =
       ConfigOptions.key("rss.server.rpc.audit.log.enabled")
           .booleanType()

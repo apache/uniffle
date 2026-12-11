@@ -326,26 +326,37 @@ public class ShuffleTaskManager {
     if (isAppRemoving(appId)) {
       return StatusCode.INVALID_REQUEST;
     }
-    refreshAppId(appId);
-    ShuffleTaskInfo taskInfo = shuffleTaskInfos.get(appId);
-    taskInfo.setProperties(properties);
-    taskInfo.setUser(user);
-    taskInfo.setSpecification(
-        ShuffleSpecification.builder()
-            .maxConcurrencyPerPartitionToWrite(
-                getMaxConcurrencyWriting(maxConcurrencyPerPartitionToWrite, conf))
-            .dataDistributionType(dataDistType)
-            .build());
-    taskInfo.setShuffleBlockIdManagerIfNeeded(shuffleBlockIdManager);
-    taskInfo.getShuffleBlockIdManager().registerAppId(appId);
-    for (PartitionRange partitionRange : partitionRanges) {
-      shuffleBufferManager.registerBuffer(
-          appId, shuffleId, partitionRange.getStart(), partitionRange.getEnd());
+    Runnable publishRemoteStorage =
+        remoteStorageInfo.isEmpty()
+            ? null
+            : storageManager.prepareRemoteStorage(appId, remoteStorageInfo);
+    // Purge takes the write lock. Keep app initialization and storage publication together.
+    Lock lock = getAppReadLock(appId);
+    lock.lock();
+    try {
+      refreshAppId(appId);
+      ShuffleTaskInfo taskInfo = shuffleTaskInfos.get(appId);
+      taskInfo.setProperties(properties);
+      taskInfo.setUser(user);
+      taskInfo.setSpecification(
+          ShuffleSpecification.builder()
+              .maxConcurrencyPerPartitionToWrite(
+                  getMaxConcurrencyWriting(maxConcurrencyPerPartitionToWrite, conf))
+              .dataDistributionType(dataDistType)
+              .build());
+      taskInfo.setShuffleBlockIdManagerIfNeeded(shuffleBlockIdManager);
+      taskInfo.getShuffleBlockIdManager().registerAppId(appId);
+      for (PartitionRange partitionRange : partitionRanges) {
+        shuffleBufferManager.registerBuffer(
+            appId, shuffleId, partitionRange.getStart(), partitionRange.getEnd());
+      }
+      if (publishRemoteStorage != null) {
+        publishRemoteStorage.run();
+      }
+      return StatusCode.SUCCESS;
+    } finally {
+      lock.unlock();
     }
-    if (!remoteStorageInfo.isEmpty()) {
-      storageManager.registerRemoteStorage(appId, remoteStorageInfo);
-    }
-    return StatusCode.SUCCESS;
   }
 
   @VisibleForTesting
