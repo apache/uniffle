@@ -429,8 +429,8 @@ public class LocalStorageManagerTest {
   }
 
   @Test
-  public void testCheckAndClearLeakedShuffleDataDeletesEveryLeakedDirectory(@TempDir File tempDir)
-      throws Exception {
+  public void testCheckAndClearLeakedShuffleDataDeletesDirectoriesWithLegacyAppIds(
+      @TempDir File tempDir) throws Exception {
     File storageBase = new File(tempDir, "storage");
     // the base directory is emptied when the storage is created, so create the directories after
     final LocalStorageManager localStorageManager = createLocalStorageManager(storageBase);
@@ -446,7 +446,7 @@ public class LocalStorageManagerTest {
 
     localStorageManager.checkAndClearLeakedShuffleData(() -> Collections.singletonList("liveApp"));
 
-    // every leaked directory is deleted, whatever its name is, and none of them stops the others
+    // Both discovered leaked directories are deleted, even when a name fails appId validation.
     assertFalse(leaked.exists());
     assertFalse(unexpected.exists());
     assertTrue(storageBase.isDirectory());

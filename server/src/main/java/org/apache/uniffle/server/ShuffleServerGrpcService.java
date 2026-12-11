@@ -262,8 +262,10 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
       int shuffleId = req.getShuffleId();
       String remoteStoragePath = req.getRemoteStorage().getPath();
       String user = req.getUser();
+      String logRemoteStoragePath = RssUtils.replaceIsoControl(remoteStoragePath, '?');
+      String logUser = RssUtils.replaceIsoControl(user, '?');
       auditContext.withAppId(appId).withShuffleId(shuffleId);
-      auditContext.withArgs("remoteStoragePath=" + remoteStoragePath + ", user=" + user);
+      auditContext.withArgs("remoteStoragePath=" + logRemoteStoragePath + ", user=" + logUser);
 
       StatusCode appIdStatus = checkAppId(appId);
       if (appIdStatus != StatusCode.SUCCESS) {
@@ -316,9 +318,9 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
           "Get register request for appId[{}], shuffleId[{}], remoteStorage[{}] with {} partition ranges. User: {}",
           appId,
           shuffleId,
-          remoteStoragePath,
+          logRemoteStoragePath,
           partitionRanges.size(),
-          user);
+          logUser);
 
       StatusCode result;
       String retMsg = "";
@@ -614,11 +616,12 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
       String appId = req.getAppId();
       int shuffleId = req.getShuffleId();
       auditContext.withAppId(appId).withShuffleId(shuffleId);
+      StatusCode status = verifyRequest(appId);
       org.apache.uniffle.common.StorageType storageType =
           shuffleServer.getShuffleServerConf().get(ShuffleServerConf.RSS_STORAGE_TYPE);
       boolean storageTypeWithMemory =
           StorageType.withMemory(StorageType.valueOf(storageType.name()));
-      if (storageTypeWithMemory) {
+      if (status != StatusCode.INVALID_REQUEST && storageTypeWithMemory) {
         String errorMessage =
             String.format(
                 "commitShuffleTask should not be called while server-side configured StorageType to %s for appId %s",
@@ -626,7 +629,6 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
         LOG.error(errorMessage);
         throw new UnsupportedOperationException(errorMessage);
       }
-      StatusCode status = verifyRequest(appId);
       if (status != StatusCode.SUCCESS) {
         auditContext.withStatusCode(status);
         ShuffleCommitResponse response =
@@ -683,11 +685,12 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
       String appId = req.getAppId();
       int shuffleId = req.getShuffleId();
       auditContext.withAppId(appId).withShuffleId(shuffleId);
+      StatusCode status = verifyRequest(appId);
       org.apache.uniffle.common.StorageType storageType =
           shuffleServer.getShuffleServerConf().get(ShuffleServerConf.RSS_STORAGE_TYPE);
       boolean storageTypeWithMemory =
           StorageType.withMemory(StorageType.valueOf(storageType.name()));
-      if (storageTypeWithMemory) {
+      if (status != StatusCode.INVALID_REQUEST && storageTypeWithMemory) {
         String errorMessage =
             String.format(
                 "finishShuffle should not be called while server-side configured StorageType to %s for appId %s",
@@ -695,7 +698,6 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
         LOG.error(errorMessage);
         throw new UnsupportedOperationException(errorMessage);
       }
-      StatusCode status = verifyRequest(appId);
       if (status != StatusCode.SUCCESS) {
         auditContext.withStatusCode(status);
         FinishShuffleResponse response =
@@ -966,14 +968,7 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
       String appId = request.getAppId();
       int shuffleId = request.getShuffleId();
       int partitionId = request.getPartitionId();
-      BlockIdLayout blockIdLayout =
-          BlockIdLayout.from(
-              request.getBlockIdLayout().getSequenceNoBits(),
-              request.getBlockIdLayout().getPartitionIdBits(),
-              request.getBlockIdLayout().getTaskAttemptIdBits());
-
       auditContext.withAppId(appId).withShuffleId(shuffleId);
-      auditContext.withArgs("partitionId=" + partitionId + ", blockIdLayout=" + blockIdLayout);
 
       StatusCode status = verifyRequest(appId);
       if (status != StatusCode.SUCCESS) {
@@ -987,6 +982,13 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
         responseObserver.onCompleted();
         return;
       }
+
+      BlockIdLayout blockIdLayout =
+          BlockIdLayout.from(
+              request.getBlockIdLayout().getSequenceNoBits(),
+              request.getBlockIdLayout().getPartitionIdBits(),
+              request.getBlockIdLayout().getTaskAttemptIdBits());
+      auditContext.withArgs("partitionId=" + partitionId + ", blockIdLayout=" + blockIdLayout);
 
       String msg = "OK";
       GetShuffleResultResponse reply;
@@ -1038,22 +1040,7 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
       int shuffleId = request.getShuffleId();
       List<Integer> partitionsList = request.getPartitionsList();
 
-      BlockIdLayout blockIdLayout =
-          BlockIdLayout.from(
-              request.getBlockIdLayout().getSequenceNoBits(),
-              request.getBlockIdLayout().getPartitionIdBits(),
-              request.getBlockIdLayout().getTaskAttemptIdBits());
-
       auditContext.withAppId(appId).withShuffleId(shuffleId);
-      String partitionIdsOutput = OutputUtils.listToSegment(partitionsList, 1, 10);
-      auditContext.withArgs(
-          "partitionsListSize="
-              + partitionsList.size()
-              + ", partitionIds="
-              + partitionIdsOutput
-              + ", blockIdLayout="
-              + blockIdLayout);
-
       StatusCode status = verifyRequest(appId);
       if (status != StatusCode.SUCCESS) {
         auditContext.withStatusCode(status);
@@ -1066,6 +1053,21 @@ public class ShuffleServerGrpcService extends ShuffleServerImplBase {
         responseObserver.onCompleted();
         return;
       }
+
+      BlockIdLayout blockIdLayout =
+          BlockIdLayout.from(
+              request.getBlockIdLayout().getSequenceNoBits(),
+              request.getBlockIdLayout().getPartitionIdBits(),
+              request.getBlockIdLayout().getTaskAttemptIdBits());
+
+      String partitionIdsOutput = OutputUtils.listToSegment(partitionsList, 1, 10);
+      auditContext.withArgs(
+          "partitionsListSize="
+              + partitionsList.size()
+              + ", partitionIds="
+              + partitionIdsOutput
+              + ", blockIdLayout="
+              + blockIdLayout);
 
       String msg = "OK";
       byte[] serializedBlockIds = null;

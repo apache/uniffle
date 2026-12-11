@@ -60,6 +60,14 @@ public interface StorageManager {
    */
   void registerRemoteStorage(String appId, RemoteStorageInfo remoteStorageInfo);
 
+  /**
+   * Prepares remote storage and returns the operation that publishes it after app initialization.
+   * Managers that validate remote storage should validate it before returning the operation.
+   */
+  default Runnable prepareRemoteStorage(String appId, RemoteStorageInfo remoteStorageInfo) {
+    return () -> registerRemoteStorage(appId, remoteStorageInfo);
+  }
+
   Checker getStorageChecker();
 
   boolean canWrite(ShuffleDataFlushEvent event);

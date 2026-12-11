@@ -22,6 +22,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
 import java.util.function.Function;
 
 import com.google.common.collect.ImmutableMap;
@@ -33,6 +36,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import org.apache.uniffle.common.PartitionRange;
+import org.apache.uniffle.common.RemoteStorageInfo;
+import org.apache.uniffle.common.config.RssClientConf;
 import org.apache.uniffle.common.rpc.StatusCode;
 import org.apache.uniffle.common.util.RssUtils;
 import org.apache.uniffle.proto.RssProtos;
@@ -67,7 +73,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -209,6 +217,104 @@ public class ShuffleServerGrpcServiceTest {
     // a request without remote storage is not affected
     assertEquals(StatusCode.SUCCESS, registerShuffle(VALID_APP_ID + "2", ""));
     assertTrue(shuffleServer.getShuffleTaskManager().getAppIds().contains(VALID_APP_ID + "2"));
+  }
+
+  @Test
+  public void testFailedAppInitializationDoesNotPublishRemoteStorage() throws Exception {
+    String path = "hdfs://path1/rss";
+    String storageKey = "dfs.client.read.shortcircuit";
+    useRemoteStorage(Collections.singletonList(path));
+
+    ShuffleRegisterRequest failed =
+        registerRequest(VALID_APP_ID, path, Collections.singletonMap(storageKey, "true"))
+            .toBuilder()
+            .putProperties(RssClientConf.RSS_CLIENT_BLOCK_ID_MANAGER_CLASS.key(), "missing.Manager")
+            .build();
+    assertThrows(IllegalStateException.class, () -> registerShuffle(failed));
+    assertTrue(registeredRemoteStorages().isEmpty());
+
+    assertEquals(
+        StatusCode.SUCCESS,
+        registerShuffle(
+            registerRequest(VALID_APP_ID, path, Collections.singletonMap(storageKey, "false"))));
+    assertEquals("false", registeredRemoteStorages().get(VALID_APP_ID).getConf().get(storageKey));
+  }
+
+  @Test
+  public void testRegistrationHoldsAppLockDuringInitialization() throws Exception {
+    String path = "hdfs://path1/rss";
+    useRemoteStorage(Collections.singletonList(path));
+    ShuffleTaskManager taskManager = spy(shuffleServer.getShuffleTaskManager());
+    doAnswer(
+            invocation -> {
+              boolean canPurge =
+                  CompletableFuture.supplyAsync(
+                          () -> {
+                            Lock lock = taskManager.getAppWriteLock(VALID_APP_ID);
+                            if (!lock.tryLock()) {
+                              return false;
+                            }
+                            lock.unlock();
+                            return true;
+                          })
+                      .get(5, TimeUnit.SECONDS);
+              assertFalse(canPurge);
+              return invocation.callRealMethod();
+            })
+        .when(taskManager)
+        .refreshAppId(VALID_APP_ID);
+
+    assertEquals(
+        StatusCode.SUCCESS,
+        taskManager.registerShuffle(
+            VALID_APP_ID,
+            0,
+            Collections.singletonList(new PartitionRange(0, 1)),
+            new RemoteStorageInfo(path),
+            ""));
+  }
+
+  @Test
+  public void testCommitAndFinishRejectInvalidAppIdOnMemoryStorage() throws Exception {
+    createShuffleServer(StorageType.MEMORY_LOCALFILE, Collections.emptyList(), false);
+    RssProtos.ShuffleCommitRequest commit = RssProtos.ShuffleCommitRequest.getDefaultInstance();
+    RssProtos.FinishShuffleRequest finish = RssProtos.FinishShuffleRequest.getDefaultInstance();
+
+    assertEquals(
+        StatusCode.INVALID_REQUEST,
+        call(
+            o -> service.commitShuffleTask(commit, o), RssProtos.ShuffleCommitResponse::getStatus));
+    assertEquals(
+        StatusCode.INVALID_REQUEST,
+        call(o -> service.finishShuffle(finish, o), RssProtos.FinishShuffleResponse::getStatus));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            service.commitShuffleTask(
+                commit.toBuilder().setAppId(VALID_APP_ID).build(), new ResponseRecorder<>()));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            service.finishShuffle(
+                finish.toBuilder().setAppId(VALID_APP_ID).build(), new ResponseRecorder<>()));
+  }
+
+  @Test
+  public void testResultRequestsRejectInvalidAppIdBeforeBuildingBlockLayout() throws Exception {
+    useLocalStorage();
+    assertEquals(
+        StatusCode.INVALID_REQUEST,
+        call(
+            o ->
+                service.getShuffleResult(RssProtos.GetShuffleResultRequest.getDefaultInstance(), o),
+            RssProtos.GetShuffleResultResponse::getStatus));
+    assertEquals(
+        StatusCode.INVALID_REQUEST,
+        call(
+            o ->
+                service.getShuffleResultForMultiPart(
+                    RssProtos.GetShuffleResultForMultiPartRequest.getDefaultInstance(), o),
+            RssProtos.GetShuffleResultForMultiPartResponse::getStatus));
   }
 
   private Map<String, HadoopStorage> registeredRemoteStorages() {

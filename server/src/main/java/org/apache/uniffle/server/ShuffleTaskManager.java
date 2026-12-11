@@ -326,28 +326,37 @@ public class ShuffleTaskManager {
     if (isAppRemoving(appId)) {
       return StatusCode.INVALID_REQUEST;
     }
-    // The remote storage is registered before anything else of the application, so that a
-    // request with a remote storage that is not allowed leaves nothing behind.
-    if (!remoteStorageInfo.isEmpty()) {
-      storageManager.registerRemoteStorage(appId, remoteStorageInfo);
+    Runnable publishRemoteStorage =
+        remoteStorageInfo.isEmpty()
+            ? null
+            : storageManager.prepareRemoteStorage(appId, remoteStorageInfo);
+    // Purge takes the write lock. Keep app initialization and storage publication together.
+    Lock lock = getAppReadLock(appId);
+    lock.lock();
+    try {
+      refreshAppId(appId);
+      ShuffleTaskInfo taskInfo = shuffleTaskInfos.get(appId);
+      taskInfo.setProperties(properties);
+      taskInfo.setUser(user);
+      taskInfo.setSpecification(
+          ShuffleSpecification.builder()
+              .maxConcurrencyPerPartitionToWrite(
+                  getMaxConcurrencyWriting(maxConcurrencyPerPartitionToWrite, conf))
+              .dataDistributionType(dataDistType)
+              .build());
+      taskInfo.setShuffleBlockIdManagerIfNeeded(shuffleBlockIdManager);
+      taskInfo.getShuffleBlockIdManager().registerAppId(appId);
+      for (PartitionRange partitionRange : partitionRanges) {
+        shuffleBufferManager.registerBuffer(
+            appId, shuffleId, partitionRange.getStart(), partitionRange.getEnd());
+      }
+      if (publishRemoteStorage != null) {
+        publishRemoteStorage.run();
+      }
+      return StatusCode.SUCCESS;
+    } finally {
+      lock.unlock();
     }
-    refreshAppId(appId);
-    ShuffleTaskInfo taskInfo = shuffleTaskInfos.get(appId);
-    taskInfo.setProperties(properties);
-    taskInfo.setUser(user);
-    taskInfo.setSpecification(
-        ShuffleSpecification.builder()
-            .maxConcurrencyPerPartitionToWrite(
-                getMaxConcurrencyWriting(maxConcurrencyPerPartitionToWrite, conf))
-            .dataDistributionType(dataDistType)
-            .build());
-    taskInfo.setShuffleBlockIdManagerIfNeeded(shuffleBlockIdManager);
-    taskInfo.getShuffleBlockIdManager().registerAppId(appId);
-    for (PartitionRange partitionRange : partitionRanges) {
-      shuffleBufferManager.registerBuffer(
-          appId, shuffleId, partitionRange.getStart(), partitionRange.getEnd());
-    }
-    return StatusCode.SUCCESS;
   }
 
   @VisibleForTesting

@@ -334,8 +334,8 @@ public class RssUtils {
     // A char takes at least one byte, so the check of the length above already covers the ids
     // made of one byte chars. The limit of a directory name is counted in bytes, so the longer
     // ones are counted char by char: one byte below U+0080, two below U+0800, four for a
-    // surrogate pair, and three otherwise. An unpaired surrogate is written as the replacement
-    // char by an encoder, which takes three bytes as well.
+    // surrogate pair, and three otherwise. Reject unpaired surrogates since UTF-8 cannot encode
+    // them.
     int bytes = 0;
     for (int i = 0; i < appId.length(); i++) {
       char c = appId.charAt(i);
@@ -346,6 +346,8 @@ public class RssUtils {
       } else if (isSurrogatePairAt(appId, i)) {
         bytes += 4;
         i++;
+      } else if (Character.isSurrogate(c)) {
+        return false;
       } else {
         bytes += 3;
       }

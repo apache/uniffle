@@ -163,7 +163,9 @@ public class HadoopStorageManager extends SingleStorageManager {
     }
     if (reason != null) {
       throw new InvalidRequestException(
-          String.format("Remote storage path [%s] is invalid, %s", path, reason));
+          String.format(
+              "Remote storage path [%s] is invalid, %s",
+              RssUtils.replaceIsoControl(String.valueOf(path), '?'), reason));
     }
     return qualifiedPath;
   }
@@ -301,6 +303,11 @@ public class HadoopStorageManager extends SingleStorageManager {
    */
   @Override
   public void registerRemoteStorage(String appId, RemoteStorageInfo remoteStorageInfo) {
+    prepareRemoteStorage(appId, remoteStorageInfo).run();
+  }
+
+  @Override
+  public Runnable prepareRemoteStorage(String appId, RemoteStorageInfo remoteStorageInfo) {
     String remoteStorage = remoteStorageInfo.getPath();
     Path remoteStoragePath = checkRemoteStoragePath(remoteStorage);
     if (!isAllowedRemoteStorage(remoteStoragePath)) {
@@ -318,22 +325,26 @@ public class HadoopStorageManager extends SingleStorageManager {
       throw new InvalidRequestException(
           String.format("Remote storage path [%s] is rejected, %s", remoteStorage, reason));
     }
-    pathToStorages.computeIfAbsent(
-        remoteStorage,
-        key -> {
-          Configuration remoteStorageHadoopConf = createHadoopConf(remoteStorageInfo);
-          checkFileSystemScheme(remoteStoragePath.toUri().getScheme(), remoteStorageHadoopConf);
-          return new HadoopStorage(remoteStorage, remoteStorageHadoopConf);
-        });
-    appIdToStorages.computeIfAbsent(appId, key -> pathToStorages.get(remoteStorage));
-    // Only the path is logged, the conf items come from the client and may carry credentials or
-    // characters that fake log lines
-    Map<String, String> remoteStorageConf = remoteStorageInfo.getConfItems();
-    LOG.info(
-        "register remote storage [{}] with {} conf item(s) successfully for appId {}",
-        remoteStorage,
-        remoteStorageConf == null ? 0 : remoteStorageConf.size(),
-        appId);
+    HadoopStorage cachedStorage = pathToStorages.get(remoteStorage);
+    HadoopStorage preparedStorage;
+    if (cachedStorage != null) {
+      preparedStorage = cachedStorage;
+    } else {
+      Configuration remoteStorageHadoopConf = createHadoopConf(remoteStorageInfo);
+      configureFileSystemScheme(remoteStoragePath.toUri().getScheme(), remoteStorageHadoopConf);
+      preparedStorage = new HadoopStorage(remoteStorage, remoteStorageHadoopConf);
+    }
+    return () -> {
+      HadoopStorage storage = pathToStorages.computeIfAbsent(remoteStorage, key -> preparedStorage);
+      appIdToStorages.putIfAbsent(appId, storage);
+      // The configuration can carry credentials, so log only the path and item count.
+      Map<String, String> remoteStorageConf = remoteStorageInfo.getConfItems();
+      LOG.info(
+          "register remote storage [{}] with {} conf item(s) successfully for appId {}",
+          remoteStorage,
+          remoteStorageConf == null ? 0 : remoteStorageConf.size(),
+          appId);
+    };
   }
 
   /**
@@ -346,10 +357,11 @@ public class HadoopStorageManager extends SingleStorageManager {
    * raw://host/rss would read like another location than the local /rss it denotes. Only the two
    * local file system classes of Hadoop and their subclasses are told apart here.
    */
-  private void checkFileSystemScheme(String scheme, Configuration hadoopConf) {
+  private void configureFileSystemScheme(String scheme, Configuration remoteStorageHadoopConf) {
     Class<? extends FileSystem> fileSystemClass;
     try {
-      fileSystemClass = FileSystem.getFileSystemClass(scheme, hadoopConf);
+      fileSystemClass =
+          FileSystem.getFileSystemClass(scheme, hadoopConf).asSubclass(FileSystem.class);
     } catch (IOException | RuntimeException | LinkageError e) {
       // A class of a file system that can not be loaded is reported by a RuntimeException or a
       // LinkageError. That's a problem of this server, so it's logged for the operator, while the
@@ -380,6 +392,11 @@ public class HadoopStorageManager extends SingleStorageManager {
               "The scheme [%s] is a local file system, a local path must be written as "
                   + "file:///path",
               scheme));
+    }
+    String implementationKey = "fs." + scheme + ".impl";
+    if (remoteStorageHadoopConf.getRaw(implementationKey) != null) {
+      // Preserve the server's resolved class even if the setting contains variable substitutions.
+      remoteStorageHadoopConf.setClass(implementationKey, fileSystemClass, FileSystem.class);
     }
   }
 

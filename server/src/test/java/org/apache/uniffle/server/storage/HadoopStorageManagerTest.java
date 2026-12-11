@@ -30,6 +30,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FilterFileSystem;
 import org.apache.hadoop.fs.FilterFs;
 import org.apache.hadoop.fs.RawLocalFileSystem;
+import org.apache.hadoop.hdfs.DistributedFileSystem;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -442,6 +443,40 @@ public class HadoopStorageManagerTest {
                     "app1", new RemoteStorageInfo("raw://path1/rss")));
     assertTrue(e.getMessage().contains("local file system"), e.getMessage());
     assertTrue(hadoopStorageManager.getPathToStorages().isEmpty());
+  }
+
+  @Test
+  public void testServerFileSystemImplementationIsResolvedBeforeRegistration() {
+    String path = "hdfs://path1/rss";
+    String implementationKey = "fs.hdfs.impl";
+    String implementation = DistributedFileSystem.class.getName();
+    String hadoopPrefix = ShuffleServerConf.PREFIX_HADOOP_CONF + ".";
+    ShuffleServerConf conf = new ShuffleServerConf();
+    conf.setString(hadoopPrefix + implementationKey, "${rss.test.hadoop.impl}");
+    conf.setString(hadoopPrefix + "rss.test.hadoop.impl", implementation);
+    conf.set(
+        ShuffleServerConf.SERVER_REMOTE_STORAGE_ALLOWED_PATHS, Collections.singletonList(path));
+    HadoopStorageManager manager = new HadoopStorageManager(conf);
+
+    manager.registerRemoteStorage("app1", new RemoteStorageInfo(path));
+
+    assertEquals(
+        implementation, manager.getStorageByAppId("app1").getConf().getRaw(implementationKey));
+  }
+
+  @Test
+  public void testRemoteStorageRejectsClassThatIsNotAFileSystem() {
+    String path = "hdfs://path1/rss";
+    ShuffleServerConf conf = new ShuffleServerConf();
+    conf.setString(ShuffleServerConf.PREFIX_HADOOP_CONF + ".fs.hdfs.impl", Object.class.getName());
+    conf.set(
+        ShuffleServerConf.SERVER_REMOTE_STORAGE_ALLOWED_PATHS, Collections.singletonList(path));
+    HadoopStorageManager manager = new HadoopStorageManager(conf);
+
+    assertThrows(
+        InvalidRequestException.class,
+        () -> manager.registerRemoteStorage("app1", new RemoteStorageInfo(path)));
+    assertTrue(manager.getPathToStorages().isEmpty());
   }
 
   @Test

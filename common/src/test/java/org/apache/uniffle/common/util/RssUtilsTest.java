@@ -341,15 +341,12 @@ public class RssUtilsTest {
     String surrogatePairs = StringUtils.repeat(new String(Character.toChars(0x1F600)), 63);
     assertTrue(RssUtils.isValidAppId(surrogatePairs + "abc"));
     assertFalse(RssUtils.isValidAppId(surrogatePairs + "abcd"));
-    // an unpaired surrogate takes the three bytes of the replacement char: 86 of them with 83
-    // ASCII chars are 341 bytes, although they are only 169 chars
-    String unpairedSurrogates = StringUtils.repeat((char) 0xD83D, 86);
-    assertFalse(RssUtils.isValidAppId(unpairedSurrogates + StringUtils.repeat('a', 83)));
-    // 85 of them are 255 bytes, and a low surrogate before a high one is not a pair either
-    assertTrue(RssUtils.isValidAppId(StringUtils.repeat((char) 0xD83D, 85)));
-    assertFalse(
-        RssUtils.isValidAppId(
-            StringUtils.repeat((char) 0xDC00, 43) + StringUtils.repeat((char) 0xD83D, 43)));
+  }
+
+  @Test
+  public void testUnpairedSurrogatesAreInvalidAppIds() {
+    assertFalse(RssUtils.isValidAppId("app" + (char) 0xD83D));
+    assertFalse(RssUtils.isValidAppId((char) 0xDC00 + "app"));
   }
 
   @Test

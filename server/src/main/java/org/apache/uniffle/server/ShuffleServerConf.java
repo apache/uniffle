@@ -183,8 +183,9 @@ public class ShuffleServerConf extends RssBaseConf {
           .noDefaultValue()
           .withDescription(
               "The remote storage paths that the shuffle server is allowed to access, separated by ','. "
-                  + "Each of them must be a fully qualified path with scheme and authority, such as hdfs://nameservice1/rss. "
-                  + "A register request whose remote storage path is not located under one of them is rejected, "
+                  + "Each must specify a scheme and authority, such as hdfs://nameservice1/rss. "
+                  + "Local file paths omit the authority, as in file:///rss. "
+                  + "A register request with a remote storage path outside these paths is rejected, "
                   + "so it's usually set to the same value as rss.coordinator.remote.storage.path of the coordinator. "
                   + "The implementation of a file system is decided by the hadoop conf of the server, "
                   + "fs.*.impl sent by a request is ignored.");
