@@ -643,13 +643,18 @@ public class ShuffleServer {
   }
 
   public Map<String, String> getDisplayMetrics() {
-    List<String> list = shuffleServerConf.get(ShuffleServerConf.SERVER_DISPLAY_METRICS_LIST);
-    return list.stream()
-        .map(metric -> metric.split(":", 2))
-        .filter(parts -> parts.length == 2)
-        .collect(
-            Collectors.toMap(
-                parts -> parts[0], // 使用第一部分作为键
-                parts -> String.valueOf(ShuffleServerMetrics.getMetricsValue(parts[1]))));
+    try {
+      List<String> list = shuffleServerConf.get(ShuffleServerConf.SERVER_DISPLAY_METRICS_LIST);
+      return list.stream()
+          .map(metric -> metric.split(":", 2))
+          .filter(parts -> parts.length == 2)
+          .collect(
+              Collectors.toMap(
+                  parts -> parts[0], // 使用第一部分作为键
+                  parts -> String.valueOf(ShuffleServerMetrics.getMetricsValue(parts[1]))));
+    } catch (Exception e) {
+      LOG.warn("Failed to collect display metrics; sending heartbeat without display metrics", e);
+      return Collections.emptyMap();
+    }
   }
 }

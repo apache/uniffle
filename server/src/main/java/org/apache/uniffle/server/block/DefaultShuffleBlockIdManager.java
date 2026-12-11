@@ -218,24 +218,45 @@ public class DefaultShuffleBlockIdManager implements ShuffleBlockIdManager {
 
   @Override
   public long getTotalBlockCount() {
-    return partitionsToBlockIds.values().stream()
-        .flatMap(innerMap -> innerMap.values().stream())
-        .flatMapToLong(
-            arr ->
-                java.util.Arrays.stream(arr).mapToLong(Roaring64NavigableMap::getLongCardinality))
-        .sum();
+    long total = 0;
+    for (Map.Entry<String, Map<Integer, Roaring64NavigableMap[]>> app :
+        partitionsToBlockIds.entrySet()) {
+      for (Map.Entry<Integer, Roaring64NavigableMap[]> shuffle : app.getValue().entrySet()) {
+        total += countBlocks(app.getKey(), shuffle.getKey(), shuffle.getValue());
+      }
+    }
+    return total;
   }
 
   @Override
   public long getBlockCountByShuffleId(String appId, List<Integer> shuffleIds) {
+    Map<Integer, Roaring64NavigableMap[]> shuffles = partitionsToBlockIds.get(appId);
+    if (shuffles == null) {
+      return 0;
+    }
+    long total = 0;
+    for (Map.Entry<Integer, Roaring64NavigableMap[]> shuffle : shuffles.entrySet()) {
+      if (shuffleIds.contains(shuffle.getKey())) {
+        total += countBlocks(appId, shuffle.getKey(), shuffle.getValue());
+      }
+    }
+    return total;
+  }
 
-    return partitionsToBlockIds.values().stream()
-        .filter(k -> shuffleIds.contains(k.keySet()))
-        .flatMap(innerMap -> innerMap.values().stream())
-        .flatMapToLong(
-            arr ->
-                java.util.Arrays.stream(arr).mapToLong(Roaring64NavigableMap::getLongCardinality))
-        .sum();
+  private long countBlocks(String appId, int shuffleId, Roaring64NavigableMap[] bitmaps) {
+    long total = 0;
+    for (int i = 0; i < bitmaps.length; i++) {
+      ReadWriteLock lock = getLockForBitmap(appId, shuffleId, i);
+      // Cardinality reads mutate Roaring64NavigableMap's cumulative caches.
+      // Use the same exclusive lock as writers, including between concurrent collectors.
+      lock.writeLock().lock();
+      try {
+        total += bitmaps[i].getLongCardinality();
+      } finally {
+        lock.writeLock().unlock();
+      }
+    }
+    return total;
   }
 
   @Override
