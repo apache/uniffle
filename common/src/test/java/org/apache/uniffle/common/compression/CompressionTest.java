@@ -26,14 +26,18 @@ import org.apache.commons.lang3.RandomUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import org.apache.uniffle.common.config.RssConf;
+import org.apache.uniffle.common.exception.RssException;
 import org.apache.uniffle.common.util.ByteBufferUtils;
+import org.apache.uniffle.common.util.ChecksumUtils;
 
 import static org.apache.uniffle.common.config.RssClientConf.COMPRESSION_TYPE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CompressionTest {
@@ -149,6 +153,54 @@ public class CompressionTest {
     byte[] res = new byte[originData.length];
     dest.get(res);
     assertArrayEquals(originData, res);
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Codec.Type.class, names = {"ZSTD", "SNAPPY"})
+  public void decompressHeapSlice(Codec.Type type) {
+    Codec codec = Codec.newInstance(new RssConf().set(COMPRESSION_TYPE, type)).get();
+    byte[] data = {5, 6, 7, 8};
+    byte[] first = codec.compress(new byte[] {1, 2, 3, 4});
+    byte[] second = codec.compress(data);
+
+    // Ignoring the slice offset would decode the first block despite validating the second.
+    ByteBuffer batch = ByteBuffer.allocate(1 + first.length + second.length);
+    batch.put((byte) 0).put(first).put(second);
+    batch.position(first.length);
+    ByteBuffer src = batch.slice();
+    src.position(1);
+    assertEquals(ChecksumUtils.getCrc32(second), ChecksumUtils.getCrc32(src));
+
+    byte[] output = new byte[8];
+    ByteBuffer dst = ByteBuffer.wrap(output, 2, 5).slice();
+    codec.decompress(src, data.length, dst, 1);
+    assertArrayEquals(new byte[] {0, 0, 0, 5, 6, 7, 8, 0}, output);
+    assertEquals(1, src.position());
+    assertEquals(0, dst.position());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Codec.Type.class, names = {"ZSTD", "SNAPPY"})
+  public void compressHeapSlice(Codec.Type type) {
+    Codec codec = Codec.newInstance(new RssConf().set(COMPRESSION_TYPE, type)).get();
+    ByteBuffer src = ByteBuffer.wrap(new byte[] {0, 1, 2, 3, 4}, 1, 4).slice();
+    src.position(1);
+    int capacity = codec.maxCompressedLength(src.remaining());
+    ByteBuffer dst = ByteBuffer.wrap(new byte[capacity + 3], 2, capacity + 1).slice();
+    dst.position(1);
+    int size = codec.compress(src, dst);
+    assertEquals(1, src.position());
+    assertEquals(1 + size, dst.position());
+    dst.flip();
+    dst.position(1);
+    assertArrayEquals(codec.compress(new byte[] {2, 3, 4}), ByteBufferUtils.bufferToArray(dst));
+  }
+
+  @Test
+  public void rejectShortZstdDecompression() {
+    Codec codec = ZstdCodec.getInstance(new RssConf());
+    ByteBuffer src = ByteBuffer.wrap(codec.compress(new byte[] {1, 2, 3}));
+    assertThrows(RssException.class, () -> codec.decompress(src, 4, ByteBuffer.allocate(4), 0));
   }
 
   @Test
