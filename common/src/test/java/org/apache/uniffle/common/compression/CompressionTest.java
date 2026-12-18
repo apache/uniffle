@@ -156,7 +156,9 @@ public class CompressionTest {
   }
 
   @ParameterizedTest
-  @EnumSource(value = Codec.Type.class, names = {"ZSTD", "SNAPPY"})
+  @EnumSource(
+      value = Codec.Type.class,
+      names = {"ZSTD", "SNAPPY"})
   public void decompressHeapSlice(Codec.Type type) {
     Codec codec = Codec.newInstance(new RssConf().set(COMPRESSION_TYPE, type)).get();
     byte[] data = {5, 6, 7, 8};
@@ -180,7 +182,9 @@ public class CompressionTest {
   }
 
   @ParameterizedTest
-  @EnumSource(value = Codec.Type.class, names = {"ZSTD", "SNAPPY"})
+  @EnumSource(
+      value = Codec.Type.class,
+      names = {"ZSTD", "SNAPPY"})
   public void compressHeapSlice(Codec.Type type) {
     Codec codec = Codec.newInstance(new RssConf().set(COMPRESSION_TYPE, type)).get();
     ByteBuffer src = ByteBuffer.wrap(new byte[] {0, 1, 2, 3, 4}, 1, 4).slice();
