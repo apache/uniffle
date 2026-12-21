@@ -38,8 +38,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import org.apache.uniffle.client.api.CoordinatorClient;
+import org.apache.uniffle.client.api.ShuffleManagerClient;
 import org.apache.uniffle.client.factory.CoordinatorClientFactory;
+import org.apache.uniffle.client.factory.ShuffleManagerClientFactory;
 import org.apache.uniffle.client.impl.grpc.CoordinatorGrpcRetryableClient;
+import org.apache.uniffle.client.impl.grpc.ShuffleManagerGrpcClient;
 import org.apache.uniffle.client.request.RssFetchClientConfRequest;
 import org.apache.uniffle.client.response.RssFetchClientConfResponse;
 import org.apache.uniffle.common.ClientType;
@@ -48,6 +51,7 @@ import org.apache.uniffle.common.config.RssBaseConf;
 import org.apache.uniffle.common.config.RssClientConf;
 import org.apache.uniffle.common.config.RssConf;
 import org.apache.uniffle.common.exception.RssException;
+import org.apache.uniffle.common.util.ExpiringCloseableSupplier;
 
 import static org.apache.spark.shuffle.RssSparkConfig.toSparkConfKey;
 import static org.apache.uniffle.common.rpc.StatusCode.INVALID_REQUEST;
@@ -60,6 +64,9 @@ import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.anyLong;
+import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -742,5 +749,66 @@ public class RssShuffleManagerBaseTest {
     manager.clearShuffleHandleCache();
     assertSame(handle, manager.getOrFetchShuffleHandle(1, fetch));
     assertEquals(3, fetchCount.get());
+  }
+
+  @Test
+  void testShuffleManagerClientRpcConfig() {
+    assertShuffleManagerClientRpcConfig(
+        new SparkConf(false),
+        RssClientConf.RPC_TIMEOUT_MS.defaultValue(),
+        RssClientConf.RPC_MAX_ATTEMPTS.defaultValue());
+
+    SparkConf timeoutOverrideOnlyConf =
+        new SparkConf(false)
+            .set("spark.rss.client.rpc.timeout.ms", "90000")
+            .set("spark.rss.client.rpc.maxAttempts", "6")
+            .set("spark.rss.client.rpc.shuffleManager.timeout.ms", "180000");
+    assertShuffleManagerClientRpcConfig(timeoutOverrideOnlyConf, 180000L, 6);
+    assertEquals(
+        90000L,
+        RssSparkConfig.toRssConf(timeoutOverrideOnlyConf).getLong(RssClientConf.RPC_TIMEOUT_MS));
+
+    SparkConf maxAttemptsOverrideOnlyConf =
+        new SparkConf(false)
+            .set("spark.rss.client.rpc.timeout.ms", "90000")
+            .set("spark.rss.client.rpc.maxAttempts", "6")
+            .set("spark.rss.client.rpc.shuffleManager.maxAttempts", "12");
+    assertShuffleManagerClientRpcConfig(maxAttemptsOverrideOnlyConf, 90000L, 12);
+    assertEquals(
+        6,
+        RssSparkConfig.toRssConf(maxAttemptsOverrideOnlyConf)
+            .getInteger(RssClientConf.RPC_MAX_ATTEMPTS));
+  }
+
+  private void assertShuffleManagerClientRpcConfig(
+      SparkConf baseConf, long expectedTimeoutMs, int expectedMaxAttempts) {
+    SparkConf conf =
+        baseConf
+            .clone()
+            .set("spark.driver.host", "driver-host")
+            .set(toSparkConfKey(RssClientConf.SHUFFLE_MANAGER_GRPC_PORT), "12345");
+    RssShuffleManagerBase manager =
+        mock(
+            RssShuffleManagerBase.class,
+            withSettings()
+                .useConstructor(conf, false, null, new HashMap<>(), new HashMap<>())
+                .defaultAnswer(CALLS_REAL_METHODS));
+    ShuffleManagerClientFactory mockFactory = mock(ShuffleManagerClientFactory.class);
+    ShuffleManagerGrpcClient mockClient = mock(ShuffleManagerGrpcClient.class);
+    when(mockFactory.createShuffleManagerClient(
+            any(ClientType.class), anyString(), anyInt(), anyLong(), anyInt()))
+        .thenReturn(mockClient);
+
+    Supplier<ShuffleManagerClient> supplier = manager.getOrCreateShuffleManagerClientSupplier();
+    try (MockedStatic<ShuffleManagerClientFactory> mockFactoryStatic =
+        mockStatic(ShuffleManagerClientFactory.class)) {
+      mockFactoryStatic.when(ShuffleManagerClientFactory::getInstance).thenReturn(mockFactory);
+      assertSame(mockClient, supplier.get());
+    } finally {
+      ((ExpiringCloseableSupplier<ShuffleManagerClient>) supplier).close();
+    }
+    verify(mockFactory, times(1))
+        .createShuffleManagerClient(
+            ClientType.GRPC, "driver-host", 12345, expectedTimeoutMs, expectedMaxAttempts);
   }
 }
