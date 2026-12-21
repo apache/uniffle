@@ -231,6 +231,12 @@ public class HadoopStorageManager extends SingleStorageManager {
   }
 
   @Override
+  protected boolean canWriteInternal(ShuffleDataFlushEvent event) {
+    Storage storage = getStorageByAppId(event.getAppId());
+    return storage != null && storage.canWrite();
+  }
+
+  @Override
   public void removeResources(PurgeEvent event) {
     String appId = event.getAppId();
     HadoopStorage storage = getStorageByAppId(appId);

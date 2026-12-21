@@ -356,6 +356,75 @@ public class ShuffleFlushManagerTest extends HadoopTestBase {
   }
 
   @Test
+  public void testFallbackFromHadoopToLocalOnWriteFailure(@TempDir File tmpDir) throws Exception {
+    String appId = "testFallbackFromHadoopToLocalOnWriteFailure_appId";
+    File localStorageDir = new File(tmpDir, appId + "_rssdata");
+    RemoteStorageInfo blockedRemoteStorage =
+        new RemoteStorageInfo(HDFS_URI + "rss/write_fail_test", Maps.newHashMap());
+
+    // Place a regular file at the partition path so HadoopShuffleWriteHandler#initialize sees it
+    // as existing, and the actual write fails inside SingleStorageManager#write.
+    Path blockingFile = new Path(blockedRemoteStorage.getPath() + "/" + appId + "/1/1-1");
+    fs.create(blockingFile, true).close();
+
+    ShuffleServerConf conf = new ShuffleServerConf();
+    conf.set(
+        ShuffleServerConf.SERVER_REMOTE_STORAGE_ALLOWED_PATHS, Collections.singletonList(HDFS_URI));
+    conf.set(
+        ShuffleServerConf.RSS_STORAGE_BASE_PATH,
+        Collections.singletonList(localStorageDir.getAbsolutePath()));
+    conf.setLong(ShuffleServerConf.DISK_CAPACITY, 1024L * 1024L);
+    conf.setLong(ShuffleServerConf.FLUSH_COLD_STORAGE_THRESHOLD_SIZE, 100L);
+    conf.setString(ShuffleServerConf.RSS_STORAGE_TYPE.key(), StorageType.LOCALFILE_HDFS.name());
+    conf.set(
+        ShuffleServerConf.HYBRID_STORAGE_FALLBACK_STRATEGY_CLASS,
+        RotateStorageManagerFallbackStrategy.class.getCanonicalName());
+    conf.setLong(ShuffleServerConf.FALLBACK_MAX_FAIL_TIMES, 0L);
+
+    ReentrantReadWriteLock rsLock = new ReentrantReadWriteLock();
+    when(mockShuffleServer.getShuffleTaskManager().getAppReadLock(appId))
+        .thenReturn(rsLock.readLock());
+
+    StorageManager storageManager = StorageManagerFactory.getInstance().createStorageManager(conf);
+    storageManager.registerRemoteStorage(appId, blockedRemoteStorage);
+    ShuffleFlushManager manager = new ShuffleFlushManager(conf, mockShuffleServer, storageManager);
+    try {
+      ShuffleDataFlushEvent event1 = createShuffleDataFlushEvent(appId, 1, 1, 1, null, 1000);
+      manager.addToFlushQueue(event1);
+      waitForFlush(manager, appId, 1, 5);
+      assertEquals(1, event1.getRetryTimes());
+      assertInstanceOf(LocalStorage.class, event1.getUnderStorage());
+      assertEquals(event1.getShuffleBlocks().size(), manager.getCommittedBlockCount(appId, 1));
+      validateLocalMetadata(
+          ((HybridStorageManager) storageManager).getWarmStorageManager(), 0, 160L);
+    } finally {
+      manager.getEventHandler().stop();
+    }
+
+    int maxRetryTimes = 2;
+    conf.set(ShuffleServerConf.SERVER_WRITE_RETRY_MAX, maxRetryTimes);
+    conf.set(
+        ShuffleServerConf.HYBRID_STORAGE_FALLBACK_STRATEGY_CLASS,
+        LocalStorageManagerFallbackStrategy.class.getCanonicalName());
+    StorageManager noFallbackStorageManager =
+        StorageManagerFactory.getInstance().createStorageManager(conf);
+    noFallbackStorageManager.registerRemoteStorage(appId, blockedRemoteStorage);
+    ShuffleFlushManager noFallbackManager =
+        new ShuffleFlushManager(conf, mockShuffleServer, noFallbackStorageManager);
+    try {
+      ShuffleDataFlushEvent event2 = createShuffleDataFlushEvent(appId, 1, 1, 1, null, 1000);
+      noFallbackManager.addToFlushQueue(event2);
+      Awaitility.await()
+          .timeout(Duration.ofSeconds(20))
+          .until(() -> event2.getRetryTimes() == maxRetryTimes + 1);
+      assertInstanceOf(HadoopStorage.class, event2.getUnderStorage());
+      assertEquals(0, noFallbackManager.getCommittedBlockCount(appId, 1));
+    } finally {
+      noFallbackManager.getEventHandler().stop();
+    }
+  }
+
+  @Test
   public void localMetricsTest(@TempDir File tempDir) throws Exception {
     shuffleServerConf.set(
         ShuffleServerConf.RSS_STORAGE_BASE_PATH, Arrays.asList(tempDir.getAbsolutePath()));

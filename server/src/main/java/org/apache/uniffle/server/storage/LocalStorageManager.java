@@ -207,10 +207,9 @@ public class LocalStorageManager extends SingleStorageManager {
   @Override
   public Storage selectStorage(ShuffleDataFlushEvent event) {
     if (localStorages.size() == 1) {
-      if (event.getUnderStorage() == null) {
-        event.setUnderStorage(localStorages.get(0));
-      }
-      return localStorages.get(0);
+      LocalStorage storage = localStorages.get(0);
+      event.setUnderStorage(storage);
+      return storage;
     }
     String appId = event.getAppId();
     int shuffleId = event.getShuffleId();
@@ -227,9 +226,7 @@ public class LocalStorageManager extends SingleStorageManager {
               event);
         }
       } else {
-        if (event.getUnderStorage() == null) {
-          event.setUnderStorage(storage);
-        }
+        event.setUnderStorage(storage);
         return storage;
       }
     }
@@ -239,25 +236,26 @@ public class LocalStorageManager extends SingleStorageManager {
             .filter(x -> x.canWrite() && !x.isCorrupted())
             .collect(Collectors.toList());
 
-    if (candidates.size() == 0) {
+    if (candidates.isEmpty()) {
+      event.setUnderStorage(null);
       return null;
     }
     final LocalStorage selectedStorage =
         candidates.get(
             ShuffleStorageUtils.getStorageIndex(candidates.size(), appId, shuffleId, partitionId));
-    return sortedPartitionsOfStorageMap.compute(
-        UnionKey.buildKey(appId, shuffleId, partitionId),
-        (key, localStorage) -> {
-          // If this is the first time to select storage or existing storage is corrupted,
-          // we should refresh the cache.
-          if (localStorage == null
-              || localStorage.isCorrupted()
-              || event.getUnderStorage() == null) {
-            event.setUnderStorage(selectedStorage);
-            return selectedStorage;
-          }
-          return localStorage;
-        });
+    LocalStorage result =
+        sortedPartitionsOfStorageMap.compute(
+            UnionKey.buildKey(appId, shuffleId, partitionId),
+            (key, localStorage) -> {
+              // If this is the first time to select storage or existing storage is corrupted,
+              // we should refresh the cache.
+              if (localStorage == null || localStorage.isCorrupted()) {
+                return selectedStorage;
+              }
+              return localStorage;
+            });
+    event.setUnderStorage(result);
+    return result;
   }
 
   @Override
@@ -270,6 +268,22 @@ public class LocalStorageManager extends SingleStorageManager {
     int partitionId = event.getStartPartition();
 
     return sortedPartitionsOfStorageMap.get(UnionKey.buildKey(appId, shuffleId, partitionId));
+  }
+
+  @Override
+  protected boolean canWriteInternal(ShuffleDataFlushEvent event) {
+    if (localStorages.size() == 1) {
+      return localStorages.get(0).canWrite();
+    }
+    String appId = event.getAppId();
+    int shuffleId = event.getShuffleId();
+    int partitionId = event.getStartPartition();
+    LocalStorage storage =
+        sortedPartitionsOfStorageMap.get(UnionKey.buildKey(appId, shuffleId, partitionId));
+    if (storage != null && !storage.isCorrupted()) {
+      return storage.canWrite();
+    }
+    return localStorages.stream().anyMatch(x -> x.canWrite() && !x.isCorrupted());
   }
 
   @Override

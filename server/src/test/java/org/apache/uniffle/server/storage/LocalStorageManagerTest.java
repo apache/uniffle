@@ -59,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -451,5 +452,104 @@ public class LocalStorageManagerTest {
     assertFalse(unexpected.exists());
     assertTrue(storageBase.isDirectory());
     assertTrue(liveApp.isDirectory());
+  }
+
+  @Test
+  public void testSelectStorageUpdatesExistingUnderStorage(@TempDir File tempDir) {
+    Storage previousStorage = mock(Storage.class);
+
+    // Single disk: selectStorage always updates underStorage.
+    LocalStorageManager singleManager = createLocalStorageManager(new File(tempDir, "single"));
+    ShuffleDataFlushEvent singleEvent = toDataFlushEvent("app1", 1, 1);
+    singleEvent.setUnderStorage(previousStorage);
+    Storage selectedSingle = singleManager.selectStorage(singleEvent);
+    assertSame(selectedSingle, singleEvent.getUnderStorage());
+
+    // Multi disk: cached partition branch updates underStorage, and all-corrupted clears it.
+    ShuffleServerConf multiConf = new ShuffleServerConf();
+    multiConf.set(
+        ShuffleServerConf.RSS_STORAGE_BASE_PATH,
+        Arrays.asList(
+            new File(tempDir, "multi1").getAbsolutePath(),
+            new File(tempDir, "multi2").getAbsolutePath()));
+    multiConf.setLong(ShuffleServerConf.DISK_CAPACITY, 1024L);
+    multiConf.setString(ShuffleServerConf.RSS_STORAGE_TYPE.key(), StorageType.LOCALFILE.name());
+    LocalStorageManager multiManager = new LocalStorageManager(multiConf);
+
+    ShuffleDataFlushEvent warmupEvent = toDataFlushEvent("app1", 1, 1);
+    Storage cachedStorage = multiManager.selectStorage(warmupEvent);
+    assertSame(cachedStorage, warmupEvent.getUnderStorage());
+
+    ShuffleDataFlushEvent retryEvent = toDataFlushEvent("app1", 1, 1);
+    retryEvent.setUnderStorage(previousStorage);
+    assertSame(cachedStorage, multiManager.selectStorage(retryEvent));
+    assertSame(cachedStorage, retryEvent.getUnderStorage());
+
+    ((LocalStorage) cachedStorage).updateServiceUsedBytes(1024L);
+    assertFalse(multiManager.canWrite(retryEvent));
+    assertSame(cachedStorage, retryEvent.getUnderStorage());
+    ((LocalStorage) cachedStorage).updateServiceUsedBytes(0L);
+
+    for (LocalStorage storage : multiManager.getStorages()) {
+      storage.markCorrupted();
+    }
+    assertFalse(multiManager.canWrite(retryEvent));
+    assertSame(cachedStorage, retryEvent.getUnderStorage());
+    assertNull(multiManager.selectStorage(retryEvent));
+    assertNull(retryEvent.getUnderStorage());
+  }
+
+  @Test
+  public void testMultiPartLocalStorageManagerSelectionAndCanWrite(@TempDir File tempDir) {
+    ShuffleServerConf singleConf = new ShuffleServerConf();
+    singleConf.set(
+        ShuffleServerConf.RSS_STORAGE_BASE_PATH,
+        Collections.singletonList(new File(tempDir, "mp-single").getAbsolutePath()));
+    singleConf.setLong(ShuffleServerConf.DISK_CAPACITY, 1024L);
+    singleConf.setString(ShuffleServerConf.RSS_STORAGE_TYPE.key(), StorageType.LOCALFILE.name());
+    MultiPartLocalStorageManager singleManager = new MultiPartLocalStorageManager(singleConf);
+
+    Storage previousStorage = mock(Storage.class);
+    ShuffleDataFlushEvent singleEvent = toDataFlushEvent("app1", 1, 1);
+    singleEvent.setUnderStorage(previousStorage);
+    assertTrue(singleManager.canWrite(singleEvent));
+    assertSame(previousStorage, singleEvent.getUnderStorage());
+    Storage selectedSingle = singleManager.selectStorage(singleEvent);
+    assertSame(selectedSingle, singleEvent.getUnderStorage());
+
+    ShuffleServerConf multiConf = new ShuffleServerConf();
+    multiConf.set(
+        ShuffleServerConf.RSS_STORAGE_BASE_PATH,
+        Arrays.asList(
+            new File(tempDir, "mp-multi1").getAbsolutePath(),
+            new File(tempDir, "mp-multi2").getAbsolutePath()));
+    multiConf.setLong(ShuffleServerConf.DISK_CAPACITY, 1024L);
+    multiConf.setString(ShuffleServerConf.RSS_STORAGE_TYPE.key(), StorageType.LOCALFILE.name());
+    MultiPartLocalStorageManager multiManager = new MultiPartLocalStorageManager(multiConf);
+
+    ShuffleDataFlushEvent multiEvent = toDataFlushEvent("app1", 1, 1);
+    multiEvent.setUnderStorage(previousStorage);
+    assertTrue(multiManager.canWrite(multiEvent));
+    assertSame(previousStorage, multiEvent.getUnderStorage());
+    Storage primaryStorage = multiManager.selectStorage(multiEvent);
+    assertSame(primaryStorage, multiEvent.getUnderStorage());
+
+    ((LocalStorage) primaryStorage).updateServiceUsedBytes(1024L);
+    assertFalse(multiManager.canWrite(multiEvent));
+    assertSame(primaryStorage, multiEvent.getUnderStorage());
+    ((LocalStorage) primaryStorage).updateServiceUsedBytes(0L);
+
+    ((LocalStorage) primaryStorage).markCorrupted();
+    assertTrue(multiManager.canWrite(multiEvent));
+    assertSame(primaryStorage, multiEvent.getUnderStorage());
+    Storage fallbackLocalStorage = multiManager.selectStorage(multiEvent);
+    assertNotEquals(primaryStorage, fallbackLocalStorage);
+    assertSame(fallbackLocalStorage, multiEvent.getUnderStorage());
+
+    ((LocalStorage) fallbackLocalStorage).markCorrupted();
+    assertFalse(multiManager.canWrite(multiEvent));
+    assertSame(fallbackLocalStorage, multiEvent.getUnderStorage());
+    assertNull(multiManager.selectStorage(multiEvent));
+    assertNull(multiEvent.getUnderStorage());
   }
 }
