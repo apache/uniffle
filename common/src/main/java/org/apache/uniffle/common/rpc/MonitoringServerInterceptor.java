@@ -40,11 +40,21 @@ public class MonitoringServerInterceptor implements ServerInterceptor {
       ServerCallHandler<ReqT, RespT> serverCallHandler) {
     MethodDescriptor<ReqT, RespT> methodDescriptor = serverCall.getMethodDescriptor();
     String methodName = methodDescriptor.getBareMethodName();
-    // a call is coming
-    grpcMetrics.incCounter(methodName);
     MonitoringServerCall<ReqT, RespT> monitoringServerCall =
         new MonitoringServerCall<>(serverCall, methodName, grpcMetrics);
-    return new MonitoringServerCallListener<>(
-        serverCallHandler.startCall(monitoringServerCall, metadata));
+    // a call is coming
+    grpcMetrics.incCounter(methodName);
+    try {
+      ServerCall.Listener<ReqT> listener =
+          serverCallHandler.startCall(monitoringServerCall, metadata);
+      if (listener == null) {
+        monitoringServerCall.decCounterOnce();
+        return null;
+      }
+      return new MonitoringServerCallListener<>(listener, monitoringServerCall);
+    } catch (Throwable t) {
+      monitoringServerCall.decCounterOnce();
+      throw t;
+    }
   }
 }
