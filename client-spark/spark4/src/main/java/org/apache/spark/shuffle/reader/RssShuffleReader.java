@@ -107,9 +107,6 @@ public class RssShuffleReader<K, C> implements ShuffleReader<K, C> {
   private ShuffleServerReadCostTracker shuffleServerReadCostTracker =
       new ShuffleServerReadCostTracker();
 
-  private boolean isShuffleReadFailed = false;
-  private Optional<String> shuffleReadReason = Optional.empty();
-
   private ShuffleReadTimes shuffleReadTimes = new ShuffleReadTimes();
 
   private long expectedRecordsRead = 0L;
@@ -424,7 +421,7 @@ public class RssShuffleReader<K, C> implements ShuffleReader<K, C> {
         while (!dataIterator.hasNext()) {
           if (!iterator.hasNext()) {
             validate();
-            postShuffleReadMetricsToDriver();
+            postShuffleReadMetricsToDriver(Optional.empty());
             return false;
           }
           dataIterator = iterator.next();
@@ -432,18 +429,22 @@ public class RssShuffleReader<K, C> implements ShuffleReader<K, C> {
         }
         return dataIterator.hasNext();
       } catch (Exception e) {
-        isShuffleReadFailed = true;
-        shuffleReadReason = Optional.ofNullable(e.getMessage());
-        postShuffleReadMetricsToDriver();
+        postShuffleReadMetricsToDriver(Optional.of(e));
         throw e;
       }
     }
 
     @Override
     public Product2<K, C> next() {
-      Product2<K, C> result = dataIterator.next();
-      actualRecordsRead += 1;
-      return result;
+      try {
+        // A deserializer can fetch the next block while reading the current record.
+        Product2<K, C> result = dataIterator.next();
+        actualRecordsRead += 1;
+        return result;
+      } catch (Exception e) {
+        postShuffleReadMetricsToDriver(Optional.of(e));
+        throw e;
+      }
     }
   }
 
@@ -468,11 +469,11 @@ public class RssShuffleReader<K, C> implements ShuffleReader<K, C> {
     }
   }
 
-  private void postShuffleReadMetricsToDriver() {
+  private void postShuffleReadMetricsToDriver(Optional<Exception> failure) {
     if (managerClientSupplier != null) {
-      ShuffleManagerClient client = managerClientSupplier.get();
-      if (client != null) {
-        try {
+      try {
+        ShuffleManagerClient client = managerClientSupplier.get();
+        if (client != null) {
           RssReportShuffleReadMetricResponse response =
               client.reportShuffleReadMetric(
                   new RssReportShuffleReadMetricRequest(
@@ -493,16 +494,16 @@ public class RssShuffleReader<K, C> implements ShuffleReader<K, C> {
                                           x.getValue().getLocalfileReadBytes(),
                                           x.getValue().getHadoopReadLocalFileDurationMillis(),
                                           x.getValue().getHadoopReadLocalFileBytes()))),
-                      isShuffleReadFailed,
-                      shuffleReadReason,
+                      failure.isPresent(),
+                      failure.map(Exception::getMessage),
                       shuffleReadTimes,
                       context.attemptNumber()));
           if (response != null && response.getStatusCode() != StatusCode.SUCCESS) {
             LOG.error("Errors on reporting shuffle read metrics to driver");
           }
-        } catch (Exception e) {
-          LOG.error("Errors on post shuffle read metric to driver", e);
         }
+      } catch (Exception e) {
+        LOG.error("Errors on post shuffle read metric to driver", e);
       }
     }
   }
