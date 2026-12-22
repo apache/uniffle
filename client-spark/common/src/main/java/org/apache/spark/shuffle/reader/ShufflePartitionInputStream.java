@@ -53,13 +53,13 @@ final class ShufflePartitionInputStream extends InputStream {
     if (length == 0) {
       return 0;
     }
-    int count = 0;
-    while (count < length && ensureData()) {
-      int size = Math.min(length - count, current.remaining());
-      current.get(bytes, offset + count, size);
-      count += size;
+    if (!ensureData()) {
+      return -1;
     }
-    return count == 0 ? -1 : count;
+    // Return a short read at the block boundary so a buffered reader can stop here.
+    int size = Math.min(length, current.remaining());
+    current.get(bytes, offset, size);
+    return size;
   }
 
   @Override

@@ -17,6 +17,7 @@
 
 package org.apache.spark.shuffle.reader;
 
+import java.io.DataInputStream;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -485,7 +486,7 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
               InputStream input = invocation.getArgument(0);
               assertEquals(1, calls.get());
               byte[] bytes = new byte[1000];
-              assertEquals(1000, input.read(bytes));
+              new DataInputStream(input).readFully(bytes);
               for (int id = 0; id < bytes.length; id++) {
                 assertEquals((byte) id, bytes[id]);
               }
@@ -540,7 +541,10 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
             invocation -> {
               InputStream input = invocation.getArgument(0);
               byte[] bytes = new byte[8];
-              assertEquals(6, input.read(bytes, 1, 7));
+              assertEquals(3, input.read(bytes, 1, 7));
+              assertEquals(2, input.read(bytes, 4, 4));
+              assertEquals(1, input.read(bytes, 6, 2));
+              assertEquals(-1, input.read(bytes, 7, 1));
               assertArrayEquals(new byte[] {0, 1, 2, 3, 4, 5, 6, 0}, bytes);
               return stream;
             });
@@ -598,11 +602,12 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
         .thenAnswer(
             invocation -> {
               InputStream input = invocation.getArgument(0);
+              assertEquals(1, input.read(new byte[2]));
               if (failInNext) {
-                when(records.next()).thenAnswer(i -> new Tuple2<>(null, input.read(new byte[2])));
+                when(records.next()).thenAnswer(i -> new Tuple2<>(null, input.read()));
                 return stream;
               }
-              Assertions.assertThrows(RssFetchFailedException.class, () -> input.read(new byte[2]));
+              Assertions.assertThrows(RssFetchFailedException.class, input::read);
               throw new RuntimeException("native reader failed");
             });
     ShuffleReadMetrics metrics = new ShuffleReadMetrics();
