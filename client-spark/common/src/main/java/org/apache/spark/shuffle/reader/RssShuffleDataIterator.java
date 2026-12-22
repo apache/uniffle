@@ -58,6 +58,8 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
   private ShuffleReadClient shuffleReadClient;
   private ShuffleReadMetrics shuffleReadMetrics;
   private long readTime = 0;
+  // TODO: Restore deserialization timing once we can exclude time spent fetching and
+  // decompressing blocks during continuous reads. Until then, this metric stays at zero.
   private long serializeTime = 0;
   private long decompressTime = 0;
   private DeserializationStream deserializationStream = null;
@@ -161,17 +163,10 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
           return false;
         }
 
-        long start = System.currentTimeMillis();
-        long previousReadTime = readTime + decompressTime;
         recordsIterator =
             continuousRead
                 ? createKVIterator(new ShufflePartitionInputStream(data, this::readNextBlock))
                 : createKVIterator(data);
-        // Some serializers read from the stream during initialization.
-        long nestedReadTime = readTime + decompressTime - previousReadTime;
-        long duration = System.currentTimeMillis() - start - nestedReadTime;
-        shuffleReadMetrics.incFetchWaitTime(duration);
-        serializeTime += duration;
       }
       return true;
     } catch (Exception e) {
@@ -204,7 +199,6 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
         totalRawBytesLength += shuffleBlock.getCompressedLength();
         shuffleReadMetrics.incRemoteBytesRead(shuffleBlock.getCompressedLength());
 
-        long previousDecompressTime = decompressTime;
         if (shuffleBlock instanceof CompressedShuffleBlock) {
           uncompress(shuffleBlock, rawData);
           rawData = uncompressedData;
@@ -213,8 +207,7 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
           decompressTime += getBufferDuration;
         }
         readTime += fetchDuration;
-        shuffleReadMetrics.incFetchWaitTime(
-            fetchDuration + decompressTime - previousDecompressTime);
+        shuffleReadMetrics.incFetchWaitTime(System.currentTimeMillis() - startFetch);
       }
       return rawData;
     } catch (RssFetchFailedException e) {
