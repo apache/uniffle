@@ -53,6 +53,7 @@ import org.apache.uniffle.common.ShuffleBlockInfo;
 import org.apache.uniffle.common.compression.Codec;
 import org.apache.uniffle.common.config.RssClientConf;
 import org.apache.uniffle.common.config.RssConf;
+import org.apache.uniffle.common.exception.RssException;
 import org.apache.uniffle.common.util.BlockIdLayout;
 
 import static org.apache.spark.shuffle.RssSparkConfig.toSparkConfKey;
@@ -359,6 +360,19 @@ public class WriteBufferManagerTest {
     assertEquals(1, shuffleBlockInfos.size());
     assertEquals(128, shuffleBlockInfos.get(0).getUncompressLength());
     assertEquals(0, spyManager.getShuffleWriteMetrics().recordsWritten());
+  }
+
+  @Test
+  public void requestMemoryTest() {
+    SparkConf conf = getConf();
+    conf.set(toSparkConfKey(RssSparkConfig.RSS_WRITER_REQUIRE_MEMORY_RETRY_MAX), "1");
+    conf.set(toSparkConfKey(RssSparkConfig.RSS_WRITER_REQUIRE_MEMORY_INTERVAL), "1");
+    WriteBufferManager manager = createManager(conf);
+    doReturn(0L, 0L, 512L).when(manager).acquireMemory(anyLong());
+
+    RssException exception =
+        Assertions.assertThrows(RssException.class, () -> manager.addPartitionData(0, new byte[1]));
+    assertTrue(exception.getMessage().contains("request[512], got[0]"));
   }
 
   @ParameterizedTest
