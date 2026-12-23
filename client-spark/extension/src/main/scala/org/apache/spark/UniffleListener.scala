@@ -19,7 +19,7 @@ package org.apache.spark
 
 import org.apache.commons.lang3.StringUtils
 import org.apache.spark.internal.Logging
-import org.apache.spark.scheduler.{SparkListener, SparkListenerEvent, SparkListenerJobEnd, SparkListenerJobStart, SparkListenerTaskEnd}
+import org.apache.spark.scheduler.{SparkListener, SparkListenerEnvironmentUpdate, SparkListenerEvent, SparkListenerJobEnd, SparkListenerTaskEnd}
 import org.apache.spark.shuffle.events.{ShuffleAssignmentInfoEvent, ShuffleWriteTimes, TaskReassignInfoEvent, TaskShuffleReadInfoEvent, TaskShuffleWriteInfoEvent}
 import org.apache.spark.status.ElementTrackingStore
 import org.apache.uniffle.common.ShuffleReadTimes
@@ -89,9 +89,11 @@ class UniffleListener(conf: SparkConf, kvstore: ElementTrackingStore)
     }
   }
 
-  override def onJobStart(jobStart: SparkListenerJobStart): Unit = {
-    val rssConf = conf.getAll.filter(x => x._1.startsWith("spark.rss."))
-    kvstore.write(new UniffleProperties(rssConf))
+  override def onEnvironmentUpdate(environmentUpdate: SparkListenerEnvironmentUpdate): Unit = {
+    environmentUpdate.environmentDetails.get("Spark Properties").foreach { sparkProperties =>
+      val rssConf = sparkProperties.filter(_._1.startsWith("spark.rss.")).toList.sortBy(_._1)
+      kvstore.write(new UniffleProperties(rssConf))
+    }
   }
 
   override def onJobEnd(jobEnd: SparkListenerJobEnd): Unit = {
