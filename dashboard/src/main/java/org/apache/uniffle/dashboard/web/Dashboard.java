@@ -46,6 +46,7 @@ import org.apache.uniffle.common.Arguments;
 import org.apache.uniffle.common.util.Constants;
 import org.apache.uniffle.common.util.ExitUtils;
 import org.apache.uniffle.common.util.ThreadUtils;
+import org.apache.uniffle.common.web.BasicAuthenticationHandler;
 import org.apache.uniffle.dashboard.web.config.DashboardConf;
 import org.apache.uniffle.dashboard.web.proxy.WebProxyServlet;
 import org.apache.uniffle.dashboard.web.utils.DashboardUtils;
@@ -102,7 +103,7 @@ public class Dashboard {
 
     ServletContextHandler servletContextHandler = addProxyHandler(stringStringMap);
     handlers.setHandlers(new Handler[] {resourceHandler, servletContextHandler});
-    server.setHandler(handlers);
+    server.setHandler(BasicAuthenticationHandler.wrap(conf, handlers));
   }
 
   private static ResourceHandler addResourceHandler() {
@@ -116,7 +117,11 @@ public class Dashboard {
 
   private ServletContextHandler addProxyHandler(Map<String, String> coordinatorServerAddresses) {
     ServletContextHandler contextHandler = new ServletContextHandler();
-    ServletHolder holder = new ServletHolder(new WebProxyServlet(coordinatorServerAddresses));
+    ServletHolder holder =
+        new ServletHolder(
+            new WebProxyServlet(
+                coordinatorServerAddresses,
+                conf.contains(DashboardConf.REST_AUTHORIZATION_CREDENTIALS)));
     contextHandler.addServlet(holder, "/api/*");
     ServletHolder servletHolder = contextHandler.addServlet(ServletContainer.class, "/*");
     servletHolder.setInitParameter(
@@ -163,6 +168,10 @@ public class Dashboard {
       ExitUtils.terminate(1, "Fail to start dashboard http server", e, LOG);
     }
     LOG.info("Dashboard http server started, listening on port {}", httpPort);
+  }
+
+  Server getServer() {
+    return server;
   }
 
   public long getStartTimeMs() {

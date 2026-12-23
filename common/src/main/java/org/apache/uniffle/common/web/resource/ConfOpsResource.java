@@ -41,7 +41,6 @@ public class ConfOpsResource {
 
   @Context protected ServletContext servletContext;
 
-  @Authorization
   @POST
   @Path("/temp/update")
   @Consumes(MediaType.APPLICATION_JSON)

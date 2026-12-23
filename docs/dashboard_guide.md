@@ -34,6 +34,18 @@ rss.dashboard.http.port 19997
 coordinator.web.address http://coordinator.hostname:19998/
 ```
 
+### HTTP Basic authentication
+
+To protect the Dashboard, set `rss.http.basic.authorizationCredentials` in
+`dashboard.conf` to the Base64 encoding of `username:password` and restart the
+Dashboard. Leave it unset to keep authentication disabled. Serve the Dashboard
+over HTTPS using a trusted TLS proxy.
+
+When enabled, authentication covers the web page, static files, local REST
+endpoints and proxy requests. The Dashboard removes its incoming Basic credentials
+before forwarding requests. It cannot use those credentials to sign in to a
+Coordinator or Shuffle Server that also requires authentication.
+
 ### Configure related JVM parameters
 You can add extra JVM arguments for the Uniffle dashboard by specifying `DASHBOARD_JAVA_OPTS` in `RSS_HOME/conf/rss-env.sh`
 Example:

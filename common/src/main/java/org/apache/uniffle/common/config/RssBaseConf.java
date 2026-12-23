@@ -322,10 +322,9 @@ public class RssBaseConf extends RssConf {
           .stringType()
           .noDefaultValue()
           .withDescription(
-              "Authorization credentials for the rest interface. "
-                  + "For Basic authentication the credentials are constructed by"
-                  + " first combining the username and the password with a colon (uniffle:uniffle123)"
-                  + ", and then by encoding the resulting string in base64 (dW5pZmZsZTp1bmlmZmxlMTIz).");
+              "Base64-encoded username:password for HTTP Basic authentication. "
+                  + "When set, all HTTP requests to this component require authentication, "
+                  + "including metrics and Dashboard resources.");
 
   public static final ConfigOption<String> RSS_STORAGE_LOCALFILE_WRITE_DATA_BUFFER_SIZE =
       ConfigOptions.key("rss.storage.localfile.write.dataBufferSize")
