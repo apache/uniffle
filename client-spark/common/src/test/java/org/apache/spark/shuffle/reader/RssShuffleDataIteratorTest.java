@@ -417,6 +417,25 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void emptyPartitionDoesNotOpenDeserializationStream(boolean relocatable) {
+    ShuffleReadClient client = mock(ShuffleReadClient.class);
+    SerializerInstance instance = mock(SerializerInstance.class);
+    RssShuffleDataIterator<Object, Object> reader =
+        new RssShuffleDataIterator<>(
+            mockSerializer(instance, relocatable), client, new ShuffleReadMetrics(), new RssConf());
+    try {
+      assertFalse(reader.hasNext());
+      assertFalse(reader.hasNext());
+      verify(client).readShuffleBlockData();
+      verify(client).checkProcessedBlockIds();
+      verify(instance, Mockito.never()).deserializeStream(any());
+    } finally {
+      reader.cleanup();
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({"false,false,false", "true,true,false", "true,false,true"})
   public void keepBlockBoundariesWhenRequired(
       boolean relocatable, boolean validate, boolean trackTasks) {

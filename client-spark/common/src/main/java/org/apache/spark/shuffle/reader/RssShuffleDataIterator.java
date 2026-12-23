@@ -29,8 +29,6 @@ import scala.collection.Iterator;
 import scala.runtime.BoxedUnit;
 
 import com.google.common.annotations.VisibleForTesting;
-import io.netty.buffer.ByteBufInputStream;
-import io.netty.buffer.Unpooled;
 import org.apache.spark.executor.ShuffleReadMetrics;
 import org.apache.spark.serializer.DeserializationStream;
 import org.apache.spark.serializer.Serializer;
@@ -64,7 +62,7 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
   private long decompressTime = 0;
   private DeserializationStream deserializationStream = null;
   private InputStream inputStream;
-  private final boolean continuousRead;
+  private final PartitionStreamProvider streamProvider;
   private boolean finished;
   private RssFetchFailedException fetchFailure;
   private long totalRawBytesLength = 0;
@@ -115,15 +113,14 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
     this.partitionId = partitionId;
     // Relocatable records can share a stream. Read-ahead can change which map task
     // a record is attributed to, and re-batching can change the validated record count.
-    continuousRead =
-        serializer.supportsRelocationOfSerializedObjects()
-            && !shuffleReadTaskStats.isPresent()
-            && !rssConf.get(RssSparkConfig.RSS_CLIENT_INTEGRITY_VALIDATION_ENABLED);
-  }
-
-  public Iterator<Tuple2<Object, Object>> createKVIterator(ByteBuffer data) {
-    // The wrapper does not own the underlying ByteBuffer.
-    return createKVIterator(new ByteBufInputStream(Unpooled.wrappedBuffer(data), true));
+    if (serializer.supportsRelocationOfSerializedObjects()
+        && !shuffleReadTaskStats.isPresent()
+        && !rssConf.get(RssSparkConfig.RSS_CLIENT_INTEGRITY_VALIDATION_ENABLED)) {
+      LOG.info("Continuous shuffle read enabled for partition {}", partitionId);
+      streamProvider = PartitionStreamProvider.continuous(this::readNextBlock);
+    } else {
+      streamProvider = PartitionStreamProvider.perBlock(this::readNextBlock);
+    }
   }
 
   private Iterator<Tuple2<Object, Object>> createKVIterator(InputStream in) {
@@ -156,17 +153,14 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
     }
     try {
       while (recordsIterator == null || !recordsIterator.hasNext()) {
-        ByteBuffer data = continuousRead && recordsIterator != null ? null : readNextBlock();
-        if (data == null) {
+        InputStream stream = streamProvider.nextStream();
+        if (stream == null) {
           finishReading();
           finished = true;
           return false;
         }
 
-        recordsIterator =
-            continuousRead
-                ? createKVIterator(new ShufflePartitionInputStream(data, this::readNextBlock))
-                : createKVIterator(data);
+        recordsIterator = createKVIterator(stream);
       }
       return true;
     } catch (Exception e) {
@@ -277,8 +271,7 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
       long decompressDuration = System.currentTimeMillis() - startDecompress;
       decompressTime += decompressDuration;
 
-      // uncompressedData's limit is not updated by `codec.decompress`, however this information is
-      // used by `createKVIterator`. update position and limit
+      // The codec does not set the limit. Expose only the decompressed bytes to the stream.
       uncompressedData.position(0);
       uncompressedData.limit(uncompressedLen);
     } else {
