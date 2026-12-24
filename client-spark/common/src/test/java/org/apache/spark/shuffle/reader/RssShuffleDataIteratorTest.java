@@ -436,9 +436,8 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"false,false,false", "true,true,false", "true,false,true"})
-  public void keepBlockBoundariesWhenRequired(
-      boolean relocatable, boolean validate, boolean trackTasks) {
+  @CsvSource({"false,false", "true,true"})
+  public void keepBlockBoundariesWhenRequired(boolean relocatable, boolean trackTasks) {
     ShuffleReadClient client = mock(ShuffleReadClient.class);
     when(client.readShuffleBlockData())
         .thenReturn(
@@ -450,8 +449,6 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
     when(instance.deserializeStream(any())).thenReturn(stream);
     when(stream.asKeyValueIterator())
         .thenAnswer(i -> Iterator$.MODULE$.single(new Tuple2<Object, Object>(null, "batch")));
-    RssConf conf = new RssConf();
-    conf.set(RssSparkConfig.RSS_CLIENT_INTEGRITY_VALIDATION_ENABLED, validate);
     Optional<ShuffleReadTaskStats> stats =
         trackTasks ? Optional.of(new ShuffleReadTaskStats()) : Optional.empty();
     RssShuffleDataIterator<Object, Object> reader =
@@ -459,7 +456,7 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
             mockSerializer(instance, relocatable),
             client,
             new ShuffleReadMetrics(),
-            conf,
+            new RssConf(),
             Optional.empty(),
             stats,
             0);
@@ -479,8 +476,11 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
     }
   }
 
-  @Test
-  public void readSmallBlocksAsOnePartitionStream() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void readSmallBlocksAsOnePartitionStream(boolean integrityValidationEnabled) {
+    RssConf conf = new RssConf();
+    conf.set(RssSparkConfig.RSS_CLIENT_INTEGRITY_VALIDATION_ENABLED, integrityValidationEnabled);
     ShuffleReadClient client = mock(ShuffleReadClient.class);
     ByteBuffer buffer = ByteBuffer.allocate(1);
     AtomicInteger calls = new AtomicInteger();
@@ -519,7 +519,7 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
     ShuffleReadMetrics metrics = new ShuffleReadMetrics();
     RssShuffleDataIterator<Object, Object> reader =
         new RssShuffleDataIterator<>(
-            serializer, client, metrics, new RssConf(), Optional.empty(), Optional.empty(), 0);
+            serializer, client, metrics, conf, Optional.empty(), Optional.empty(), 0);
     try {
       assertTrue(reader.hasNext());
       assertEquals("batch", reader.next()._2());

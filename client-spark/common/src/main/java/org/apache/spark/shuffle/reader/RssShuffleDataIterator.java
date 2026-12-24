@@ -111,11 +111,8 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
     this.codec = codec;
     this.shuffleReadTaskStats = shuffleReadTaskStats;
     this.partitionId = partitionId;
-    // Relocatable records can share a stream. Read-ahead can change which map task
-    // a record is attributed to, and re-batching can change the validated record count.
-    if (serializer.supportsRelocationOfSerializedObjects()
-        && !shuffleReadTaskStats.isPresent()
-        && !rssConf.get(RssSparkConfig.RSS_CLIENT_INTEGRITY_VALIDATION_ENABLED)) {
+    // Read-ahead can attribute records to the wrong map task when tracking per-task statistics.
+    if (serializer.supportsRelocationOfSerializedObjects() && !shuffleReadTaskStats.isPresent()) {
       LOG.info("Continuous shuffle read enabled for partition {}", partitionId);
       streamProvider = PartitionStreamProvider.continuous(this::readNextBlock);
     } else {
