@@ -36,6 +36,7 @@ import org.apache.uniffle.common.util.JavaUtils;
 public class FileSegmentManagedBuffer extends ManagedBuffer {
 
   private static final Logger LOG = LoggerFactory.getLogger(FileSegmentManagedBuffer.class);
+  private static final int READ_CHUNK_SIZE = 1024 * 1024;
   private final File file;
   private final long offset;
   private final int length;
@@ -63,20 +64,19 @@ public class FileSegmentManagedBuffer extends ManagedBuffer {
     if (isFilled) {
       return cachedBuffer;
     }
-    FileChannel channel = null;
+    RandomAccessFile reader = null;
     try {
-      channel = new RandomAccessFile(file, "r").getChannel();
-      cachedBuffer = ByteBuffer.allocate(length);
-      channel.position(offset);
-      while (cachedBuffer.remaining() != 0) {
-        if (channel.read(cachedBuffer) == -1) {
-          throw new IOException(
-              String.format(
-                  "Reached EOF before filling buffer.offset=%s,file=%s,buf.remaining=%s",
-                  offset, file.getAbsoluteFile(), cachedBuffer.remaining()));
-        }
+      reader = new RandomAccessFile(file, "r");
+      ByteBuffer buffer = ByteBuffer.allocate(length);
+      reader.seek(offset);
+      // FileChannel.read(heapBuffer) caches a temporary direct buffer in the calling thread.
+      // Read into the heap array instead, bounding each native read for large shuffle blocks.
+      for (int position = 0; position < length; ) {
+        int bytesToRead = Math.min(READ_CHUNK_SIZE, length - position);
+        reader.readFully(buffer.array(), position, bytesToRead);
+        position += bytesToRead;
       }
-      cachedBuffer.flip();
+      cachedBuffer = buffer;
       isFilled = true;
       return cachedBuffer;
     } catch (IOException e) {
@@ -86,8 +86,8 @@ public class FileSegmentManagedBuffer extends ManagedBuffer {
               "Errors on reading localfile data with offset[%s] length[%s] from [%s]. ",
               offset, length, fileName);
       try {
-        if (channel != null) {
-          long size = channel.size();
+        if (reader != null) {
+          long size = reader.length();
           errorMessage += String.format("The actual file length: %s", size);
         }
       } catch (IOException ignored) {
@@ -97,7 +97,7 @@ public class FileSegmentManagedBuffer extends ManagedBuffer {
       LOG.error(errorMessage, e);
       return ByteBuffer.allocate(0);
     } finally {
-      JavaUtils.closeQuietly(channel);
+      JavaUtils.closeQuietly(reader);
     }
   }
 
