@@ -17,11 +17,19 @@
 
 package org.apache.spark.shuffle.reader;
 
+import java.io.DataInputStream;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+
+import scala.Tuple2;
+import scala.collection.Iterator;
+import scala.collection.Iterator$;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
@@ -30,14 +38,18 @@ import org.apache.hadoop.fs.FileUtil;
 import org.apache.hadoop.fs.Path;
 import org.apache.spark.SparkConf;
 import org.apache.spark.executor.ShuffleReadMetrics;
+import org.apache.spark.serializer.DeserializationStream;
 import org.apache.spark.serializer.KryoSerializer;
 import org.apache.spark.serializer.Serializer;
+import org.apache.spark.serializer.SerializerInstance;
 import org.apache.spark.shuffle.RssSparkConfig;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.roaringbitmap.longlong.Roaring64NavigableMap;
@@ -45,17 +57,23 @@ import org.roaringbitmap.longlong.Roaring64NavigableMap;
 import org.apache.uniffle.client.api.ShuffleReadClient;
 import org.apache.uniffle.client.factory.ShuffleClientFactory;
 import org.apache.uniffle.client.impl.ShuffleReadClientImpl;
+import org.apache.uniffle.client.response.CompressedShuffleBlock;
+import org.apache.uniffle.client.response.DecompressedShuffleBlock;
 import org.apache.uniffle.common.ClientType;
 import org.apache.uniffle.common.ShufflePartitionedBlock;
 import org.apache.uniffle.common.ShuffleServerInfo;
 import org.apache.uniffle.common.compression.Codec;
 import org.apache.uniffle.common.config.RssConf;
+import org.apache.uniffle.common.exception.RssFetchFailedException;
 import org.apache.uniffle.common.util.BlockIdLayout;
 import org.apache.uniffle.common.util.ChecksumUtils;
+import org.apache.uniffle.shuffle.ShuffleReadTaskStats;
 import org.apache.uniffle.storage.handler.impl.HadoopShuffleWriteHandler;
 import org.apache.uniffle.storage.util.StorageType;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -63,6 +81,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
 
@@ -388,6 +407,245 @@ public class RssShuffleDataIteratorTest extends AbstractRssReaderTest {
     validateResult(rssShuffleDataIterator, expectedData, 20);
     assertEquals(20, rssShuffleDataIterator.getShuffleReadMetrics().recordsRead());
     assertTrue(rssShuffleDataIterator.getShuffleReadMetrics().fetchWaitTime() > 0);
+  }
+
+  private Serializer mockSerializer(SerializerInstance instance, boolean relocatable) {
+    Serializer serializer = mock(Serializer.class);
+    when(serializer.newInstance()).thenReturn(instance);
+    when(serializer.supportsRelocationOfSerializedObjects()).thenReturn(relocatable);
+    return serializer;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void emptyPartitionDoesNotOpenDeserializationStream(boolean relocatable) {
+    ShuffleReadClient client = mock(ShuffleReadClient.class);
+    SerializerInstance instance = mock(SerializerInstance.class);
+    RssShuffleDataIterator<Object, Object> reader =
+        new RssShuffleDataIterator<>(
+            mockSerializer(instance, relocatable), client, new ShuffleReadMetrics(), new RssConf());
+    try {
+      assertFalse(reader.hasNext());
+      assertFalse(reader.hasNext());
+      verify(client).readShuffleBlockData();
+      verify(client).checkProcessedBlockIds();
+      verify(instance, Mockito.never()).deserializeStream(any());
+    } finally {
+      reader.cleanup();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "true,true"})
+  public void keepBlockBoundariesWhenRequired(boolean relocatable, boolean trackTasks) {
+    ShuffleReadClient client = mock(ShuffleReadClient.class);
+    when(client.readShuffleBlockData())
+        .thenReturn(
+            new CompressedShuffleBlock(ByteBuffer.allocate(1), 1, 10L, 1),
+            new CompressedShuffleBlock(ByteBuffer.allocate(1), 1, 20L, 1),
+            null);
+    SerializerInstance instance = mock(SerializerInstance.class);
+    DeserializationStream stream = mock(DeserializationStream.class);
+    when(instance.deserializeStream(any())).thenReturn(stream);
+    when(stream.asKeyValueIterator())
+        .thenAnswer(i -> Iterator$.MODULE$.single(new Tuple2<Object, Object>(null, "batch")));
+    Optional<ShuffleReadTaskStats> stats =
+        trackTasks ? Optional.of(new ShuffleReadTaskStats()) : Optional.empty();
+    RssShuffleDataIterator<Object, Object> reader =
+        new RssShuffleDataIterator<>(
+            mockSerializer(instance, relocatable),
+            client,
+            new ShuffleReadMetrics(),
+            new RssConf(),
+            Optional.empty(),
+            stats,
+            0);
+    try {
+      assertTrue(reader.hasNext());
+      reader.next();
+      assertTrue(reader.hasNext());
+      reader.next();
+      assertFalse(reader.hasNext());
+      verify(instance, times(2)).deserializeStream(any());
+      if (trackTasks) {
+        assertEquals(1L, stats.get().getPartitionRecords(0).get(10L));
+        assertEquals(1L, stats.get().getPartitionRecords(0).get(20L));
+      }
+    } finally {
+      reader.cleanup();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void readSmallBlocksAsOnePartitionStream(boolean integrityValidationEnabled) {
+    RssConf conf = new RssConf();
+    conf.set(RssSparkConfig.RSS_CLIENT_INTEGRITY_VALIDATION_ENABLED, integrityValidationEnabled);
+    ShuffleReadClient client = mock(ShuffleReadClient.class);
+    ByteBuffer buffer = ByteBuffer.allocate(1);
+    AtomicInteger calls = new AtomicInteger();
+    when(client.readShuffleBlockData())
+        .thenAnswer(
+            invocation -> {
+              int id = calls.getAndIncrement();
+              if (id == 1000) {
+                return null;
+              }
+              // The same buffer may be overwritten as soon as another block is requested.
+              buffer.put(0, (byte) id);
+              return new CompressedShuffleBlock(buffer, 1, id, 1);
+            });
+
+    SerializerInstance instance = mock(SerializerInstance.class);
+    Serializer serializer = mockSerializer(instance, true);
+    DeserializationStream stream = mock(DeserializationStream.class);
+    when(instance.deserializeStream(any()))
+        .thenAnswer(
+            invocation -> {
+              InputStream input = invocation.getArgument(0);
+              assertEquals(1, calls.get());
+              byte[] bytes = new byte[1000];
+              new DataInputStream(input).readFully(bytes);
+              for (int id = 0; id < bytes.length; id++) {
+                assertEquals((byte) id, bytes[id]);
+              }
+              assertEquals(1000, calls.get());
+              assertEquals(-1, input.read());
+              assertEquals(-1, input.read(bytes));
+              return stream;
+            });
+    when(stream.asKeyValueIterator())
+        .thenReturn(Iterator$.MODULE$.single(new Tuple2<Object, Object>(null, "batch")));
+    ShuffleReadMetrics metrics = new ShuffleReadMetrics();
+    RssShuffleDataIterator<Object, Object> reader =
+        new RssShuffleDataIterator<>(
+            serializer, client, metrics, conf, Optional.empty(), Optional.empty(), 0);
+    try {
+      assertTrue(reader.hasNext());
+      assertEquals("batch", reader.next()._2());
+      assertFalse(reader.hasNext());
+      assertFalse(reader.hasNext());
+      verify(instance).deserializeStream(any());
+      verify(client).checkProcessedBlockIds();
+      assertEquals(1001, calls.get());
+      assertEquals(1000, metrics.remoteBytesRead());
+      assertEquals(1, metrics.recordsRead());
+    } finally {
+      reader.cleanup();
+    }
+    verify(client).close();
+  }
+
+  @Test
+  public void continuousReadDecompressesEachBlockBeforeAdvancing() {
+    RssConf conf = new RssConf();
+    Codec codec = Codec.newInstance(Codec.Type.LZ4, conf).get();
+    byte[] first = codec.compress(new byte[] {1, 2, 3});
+    byte[] second = codec.compress(new byte[] {4, 5});
+    ByteBuffer third = ByteBuffer.allocateDirect(1);
+    third.put(0, (byte) 6);
+    ShuffleReadClient client = mock(ShuffleReadClient.class);
+    when(client.readShuffleBlockData())
+        .thenReturn(
+            new CompressedShuffleBlock(ByteBuffer.wrap(first), 3, first.length),
+            new CompressedShuffleBlock(ByteBuffer.wrap(second), 2, second.length),
+            new DecompressedShuffleBlock(
+                CompletableFuture.completedFuture(third), null, 3L, 1, 7, 1),
+            null);
+    SerializerInstance instance = mock(SerializerInstance.class);
+    Serializer serializer = mockSerializer(instance, true);
+    DeserializationStream stream = mock(DeserializationStream.class);
+    when(instance.deserializeStream(any()))
+        .thenAnswer(
+            invocation -> {
+              InputStream input = invocation.getArgument(0);
+              byte[] bytes = new byte[8];
+              assertEquals(3, input.read(bytes, 1, 7));
+              assertEquals(2, input.read(bytes, 4, 4));
+              assertEquals(1, input.read(bytes, 6, 2));
+              assertEquals(-1, input.read(bytes, 7, 1));
+              assertArrayEquals(new byte[] {0, 1, 2, 3, 4, 5, 6, 0}, bytes);
+              return stream;
+            });
+    when(stream.asKeyValueIterator()).thenAnswer(i -> Iterator$.MODULE$.empty());
+    ShuffleReadMetrics metrics = new ShuffleReadMetrics();
+    RssShuffleDataIterator<Object, Object> reader =
+        new RssShuffleDataIterator<>(
+            serializer, client, metrics, conf, Optional.of(codec), Optional.empty(), 0);
+    try {
+      assertFalse(reader.hasNext());
+      assertEquals(first.length + second.length + 7, metrics.remoteBytesRead());
+      verify(client).checkProcessedBlockIds();
+    } finally {
+      reader.cleanup();
+    }
+  }
+
+  @Test
+  public void partitionStreamSkipsEmptyBlocksAndClosesWithoutDraining() throws Exception {
+    ByteBuffer block = ByteBuffer.wrap(new byte[] {0, -1, 2, 0}, 1, 2);
+    AtomicInteger fetches = new AtomicInteger();
+    InputStream stream =
+        new ShufflePartitionInputStream(
+            ByteBuffer.allocate(0),
+            () -> {
+              assertEquals(1, fetches.incrementAndGet());
+              return block;
+            });
+    assertEquals(0, stream.read(new byte[0]));
+    assertEquals(0, fetches.get());
+    assertEquals(255, stream.read());
+    assertEquals(1, stream.available());
+    assertEquals(2, stream.read());
+    assertEquals(1, block.position());
+    stream.close();
+    assertEquals(-1, stream.read());
+    assertEquals(1, fetches.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void continuousReadPreservesFetchFailure(boolean failInNext) {
+    RssFetchFailedException failure = new RssFetchFailedException("failed second block");
+    ShuffleReadClient client = mock(ShuffleReadClient.class);
+    when(client.readShuffleBlockData())
+        .thenReturn(new CompressedShuffleBlock(ByteBuffer.allocate(1), 1, 1))
+        .thenThrow(failure);
+    SerializerInstance instance = mock(SerializerInstance.class);
+    Serializer serializer = mockSerializer(instance, true);
+    DeserializationStream stream = mock(DeserializationStream.class);
+    Iterator<Tuple2<Object, Object>> records = mock(Iterator.class);
+    when(stream.asKeyValueIterator()).thenReturn(records);
+    when(records.hasNext()).thenReturn(true);
+    when(instance.deserializeStream(any()))
+        .thenAnswer(
+            invocation -> {
+              InputStream input = invocation.getArgument(0);
+              assertEquals(1, input.read(new byte[2]));
+              if (failInNext) {
+                when(records.next()).thenAnswer(i -> new Tuple2<>(null, input.read()));
+                return stream;
+              }
+              Assertions.assertThrows(RssFetchFailedException.class, input::read);
+              throw new RuntimeException("native reader failed");
+            });
+    ShuffleReadMetrics metrics = new ShuffleReadMetrics();
+    RssShuffleDataIterator<Object, Object> reader =
+        new RssShuffleDataIterator<>(
+            serializer, client, metrics, new RssConf(), Optional.empty(), Optional.empty(), 0);
+    try {
+      if (failInNext) {
+        assertTrue(reader.hasNext());
+        Assertions.assertSame(
+            failure, Assertions.assertThrows(RssFetchFailedException.class, reader::next));
+      } else {
+        Assertions.assertSame(
+            failure, Assertions.assertThrows(RssFetchFailedException.class, reader::hasNext));
+      }
+      assertEquals(0, metrics.recordsRead());
+    } finally {
+      reader.cleanup();
+    }
   }
 
   @Test

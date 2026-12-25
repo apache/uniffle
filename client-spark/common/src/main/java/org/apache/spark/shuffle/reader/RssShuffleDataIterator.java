@@ -18,6 +18,7 @@
 package org.apache.spark.shuffle.reader;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 
@@ -28,8 +29,6 @@ import scala.collection.Iterator;
 import scala.runtime.BoxedUnit;
 
 import com.google.common.annotations.VisibleForTesting;
-import io.netty.buffer.ByteBufInputStream;
-import io.netty.buffer.Unpooled;
 import org.apache.spark.executor.ShuffleReadMetrics;
 import org.apache.spark.serializer.DeserializationStream;
 import org.apache.spark.serializer.Serializer;
@@ -44,6 +43,7 @@ import org.apache.uniffle.client.response.ShuffleBlock;
 import org.apache.uniffle.common.ShuffleReadTimes;
 import org.apache.uniffle.common.compression.Codec;
 import org.apache.uniffle.common.config.RssConf;
+import org.apache.uniffle.common.exception.RssFetchFailedException;
 import org.apache.uniffle.common.util.RssUtils;
 import org.apache.uniffle.shuffle.ShuffleReadTaskStats;
 
@@ -56,10 +56,15 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
   private ShuffleReadClient shuffleReadClient;
   private ShuffleReadMetrics shuffleReadMetrics;
   private long readTime = 0;
+  // TODO: Restore deserialization timing once we can exclude time spent fetching and
+  // decompressing blocks during continuous reads. Until then, this metric stays at zero.
   private long serializeTime = 0;
   private long decompressTime = 0;
   private DeserializationStream deserializationStream = null;
-  private ByteBufInputStream byteBufInputStream = null;
+  private InputStream inputStream;
+  private final PartitionStreamProvider streamProvider;
+  private boolean finished;
+  private RssFetchFailedException fetchFailure;
   private long totalRawBytesLength = 0;
   private long unCompressedBytesLength = 0;
   private ByteBuffer uncompressedData;
@@ -106,27 +111,28 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
     this.codec = codec;
     this.shuffleReadTaskStats = shuffleReadTaskStats;
     this.partitionId = partitionId;
+    // Read-ahead can attribute records to the wrong map task when tracking per-task statistics.
+    if (serializer.supportsRelocationOfSerializedObjects() && !shuffleReadTaskStats.isPresent()) {
+      LOG.info("Continuous shuffle read enabled for partition {}", partitionId);
+      streamProvider = PartitionStreamProvider.continuous(this::readNextBlock);
+    } else {
+      streamProvider = PartitionStreamProvider.perBlock(this::readNextBlock);
+    }
   }
 
-  public Iterator<Tuple2<Object, Object>> createKVIterator(ByteBuffer data) {
+  private Iterator<Tuple2<Object, Object>> createKVIterator(InputStream in) {
     clearDeserializationStream();
-    // Unpooled.wrapperBuffer will return a ByteBuf, but this ByteBuf won't release direct/heap
-    // memory
-    // when the ByteBuf is released. This is because the UnpooledDirectByteBuf's doFree is false
-    // when it is constructed from user provided ByteBuffer.
-    // The `releaseOnClose` parameter doesn't take effect, we would release the data ByteBuffer
-    // manually.
-    byteBufInputStream = new ByteBufInputStream(Unpooled.wrappedBuffer(data), true);
-    deserializationStream = serializerInstance.deserializeStream(byteBufInputStream);
+    inputStream = in;
+    deserializationStream = serializerInstance.deserializeStream(in);
     return deserializationStream.asKeyValueIterator();
   }
 
   private void clearDeserializationStream() {
-    if (byteBufInputStream != null) {
+    if (inputStream != null) {
       try {
-        byteBufInputStream.close();
+        inputStream.close();
       } catch (IOException e) {
-        LOG.warn("Can't close ByteBufInputStream, memory may be leaked.");
+        LOG.warn("Failed to close shuffle input stream.", e);
       }
     }
 
@@ -134,12 +140,37 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
       deserializationStream.close();
     }
     deserializationStream = null;
-    byteBufInputStream = null;
+    inputStream = null;
   }
 
   @Override
   public boolean hasNext() {
-    if (recordsIterator == null || !recordsIterator.hasNext()) {
+    if (finished) {
+      return false;
+    }
+    try {
+      while (recordsIterator == null || !recordsIterator.hasNext()) {
+        InputStream stream = streamProvider.nextStream();
+        if (stream == null) {
+          finishReading();
+          finished = true;
+          return false;
+        }
+
+        recordsIterator = createKVIterator(stream);
+      }
+      return true;
+    } catch (Exception e) {
+      // Preserve the original fetch exception if a native reader wraps a stream callback failure.
+      if (fetchFailure != null) {
+        throw fetchFailure;
+      }
+      throw e;
+    }
+  }
+
+  private ByteBuffer readNextBlock() {
+    try {
       // read next segment
       long startFetch = System.currentTimeMillis();
       ShuffleBlock shuffleBlock = shuffleReadClient.readShuffleBlockData();
@@ -159,51 +190,42 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
         totalRawBytesLength += shuffleBlock.getCompressedLength();
         shuffleReadMetrics.incRemoteBytesRead(shuffleBlock.getCompressedLength());
 
-        long startUncompression = System.currentTimeMillis();
-        // get initial data
-        ByteBuffer decompressed = null;
         if (shuffleBlock instanceof CompressedShuffleBlock) {
           uncompress(shuffleBlock, rawData);
-          decompressed = uncompressedData;
+          rawData = uncompressedData;
         } else {
-          decompressed = shuffleBlock.getByteBuffer();
           unCompressedBytesLength += shuffleBlock.getUncompressLength();
           decompressTime += getBufferDuration;
         }
-        long uncompressionDuration = System.currentTimeMillis() - startUncompression;
-        uncompressionDuration += getBufferDuration;
-
-        // create new iterator for shuffle data
-        long startSerialization = System.currentTimeMillis();
-        recordsIterator = createKVIterator(decompressed);
-        long serializationDuration = System.currentTimeMillis() - startSerialization;
-        shuffleReadMetrics.incFetchWaitTime(
-            serializationDuration + uncompressionDuration + fetchDuration);
         readTime += fetchDuration;
-        serializeTime += serializationDuration;
-      } else {
-        // finish reading records, check data consistent
-        shuffleReadClient.checkProcessedBlockIds();
-        shuffleReadClient.logStatics();
-        shuffleReadClient.getShuffleReadTimes();
-        String decInfo =
-            !codec.isPresent()
-                ? "."
-                : (", "
-                    + decompressTime
-                    + " ms to decompress with unCompressionLength["
-                    + unCompressedBytesLength
-                    + "]");
-        LOG.info(
-            "Fetched {} bytes cost {} ms and {} ms to serialize{}",
-            totalRawBytesLength,
-            readTime,
-            serializeTime,
-            decInfo);
-        return false;
+        shuffleReadMetrics.incFetchWaitTime(System.currentTimeMillis() - startFetch);
       }
+      return rawData;
+    } catch (RssFetchFailedException e) {
+      fetchFailure = e;
+      throw e;
     }
-    return recordsIterator.hasNext();
+  }
+
+  private void finishReading() {
+    // finish reading records, check data consistent
+    shuffleReadClient.checkProcessedBlockIds();
+    shuffleReadClient.logStatics();
+    shuffleReadClient.getShuffleReadTimes();
+    String decInfo =
+        !codec.isPresent()
+            ? "."
+            : (", "
+                + decompressTime
+                + " ms to decompress with unCompressionLength["
+                + unCompressedBytesLength
+                + "]");
+    LOG.info(
+        "Fetched {} bytes cost {} ms and {} ms to serialize{}",
+        totalRawBytesLength,
+        readTime,
+        serializeTime,
+        decInfo);
   }
 
   private boolean isSameMemoryType(ByteBuffer left, ByteBuffer right) {
@@ -246,8 +268,7 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
       long decompressDuration = System.currentTimeMillis() - startDecompress;
       decompressTime += decompressDuration;
 
-      // uncompressedData's limit is not updated by `codec.decompress`, however this information is
-      // used by `createKVIterator`. update position and limit
+      // The codec does not set the limit. Expose only the decompressed bytes to the stream.
       uncompressedData.position(0);
       uncompressedData.limit(uncompressedLen);
     } else {
@@ -258,10 +279,19 @@ public class RssShuffleDataIterator<K, C> extends AbstractIterator<Product2<K, C
 
   @Override
   public Product2<K, C> next() {
+    Product2<K, C> record;
+    try {
+      record = (Product2<K, C>) recordsIterator.next();
+    } catch (Exception e) {
+      if (fetchFailure != null) {
+        throw fetchFailure;
+      }
+      throw e;
+    }
     shuffleReadMetrics.incRecordsRead(1L);
     shuffleReadTaskStats.ifPresent(
         x -> x.incPartitionRecord(partitionId, currentBlockTaskAttemptId));
-    return (Product2<K, C>) recordsIterator.next();
+    return record;
   }
 
   public BoxedUnit cleanup() {
