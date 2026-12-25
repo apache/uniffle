@@ -88,7 +88,7 @@ public class RegisterHeartBeat {
                     shuffleServer.getDisplayMetrics());
             sendHeartBeat(request);
           } catch (Exception e) {
-            LOG.warn("Error happened when send heart beat to coordinator");
+            LOG.warn("Error happened when send heart beat to coordinator", e);
           }
         };
     service.scheduleAtFixedRate(
