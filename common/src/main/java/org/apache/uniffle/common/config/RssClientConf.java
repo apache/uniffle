@@ -239,13 +239,30 @@ public class RssClientConf {
           .longType()
           .defaultValue(60 * 1000L)
           .withDescription(
-              "The timeout value in milliseconds for gRPC and Netty Type RPC Clients, including ShuffleServerClient and ShuffleManagerClient.");
+              "The timeout value in milliseconds for gRPC and Netty Type RPC Clients, including ShuffleServerClient and ShuffleManagerClient (used as the fallback for ShuffleManagerClient when rss.client.rpc.shuffleManager.timeout.ms is not set).");
 
   public static final ConfigOption<Integer> RPC_MAX_ATTEMPTS =
       ConfigOptions.key("rss.client.rpc.maxAttempts")
           .intType()
           .defaultValue(3)
-          .withDescription("When we fail to send RPC calls, we will retry for maxAttempts times.");
+          .withDescription(
+              "When we fail to send RPC calls, we will retry for maxAttempts times (used as the fallback for ShuffleManagerClient when rss.client.rpc.shuffleManager.maxAttempts is not set).");
+
+  public static final ConfigOption<Long> RPC_SHUFFLE_MANAGER_TIMEOUT_MS =
+      ConfigOptions.key("rss.client.rpc.shuffleManager.timeout.ms")
+          .longType()
+          .defaultValue(RPC_TIMEOUT_MS.defaultValue())
+          .withFallbackKeys(RPC_TIMEOUT_MS.key())
+          .withDescription(
+              "The timeout value in milliseconds for ShuffleManagerClient RPC calls. Falls back to rss.client.rpc.timeout.ms if unset.");
+
+  public static final ConfigOption<Integer> RPC_SHUFFLE_MANAGER_MAX_ATTEMPTS =
+      ConfigOptions.key("rss.client.rpc.shuffleManager.maxAttempts")
+          .intType()
+          .defaultValue(RPC_MAX_ATTEMPTS.defaultValue())
+          .withFallbackKeys(RPC_MAX_ATTEMPTS.key())
+          .withDescription(
+              "The maximum number of RPC attempts for ShuffleManagerClient. Falls back to rss.client.rpc.maxAttempts if unset.");
 
   public static final ConfigOption<Integer> RPC_NETTY_PAGE_SIZE =
       ConfigOptions.key("rss.client.rpc.netty.pageSize")

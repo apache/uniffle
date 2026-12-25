@@ -1006,8 +1006,8 @@ public abstract class RssShuffleManagerBase implements RssShuffleManagerInterfac
       RssConf rssConf = RssSparkConfig.toRssConf(sparkConf);
       String driver = rssConf.getString("driver.host", "");
       int port = rssConf.get(RssClientConf.SHUFFLE_MANAGER_GRPC_PORT);
-      long rpcTimeout = rssConf.getLong(RssClientConf.RPC_TIMEOUT_MS);
-      int maxAttempts = rssConf.getInteger(RssClientConf.RPC_MAX_ATTEMPTS);
+      long rpcTimeout = rssConf.getLong(RssClientConf.RPC_SHUFFLE_MANAGER_TIMEOUT_MS);
+      int maxAttempts = rssConf.getInteger(RssClientConf.RPC_SHUFFLE_MANAGER_MAX_ATTEMPTS);
       this.managerClientSupplier =
           ExpiringCloseableSupplier.of(
               () ->
