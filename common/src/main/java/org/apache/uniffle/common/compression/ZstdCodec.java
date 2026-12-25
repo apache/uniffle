@@ -48,30 +48,28 @@ public class ZstdCodec extends Codec {
 
   @Override
   public void decompress(ByteBuffer src, int uncompressedLen, ByteBuffer dst, int dstOffset) {
+    long size;
     if (src.isDirect() && dst.isDirect()) {
-      long size =
+      size =
           Zstd.decompressDirectByteBuffer(
-              dst, dstOffset, uncompressedLen, src, src.position(), src.limit() - src.position());
-      if (size != uncompressedLen) {
-        throw new RssException(
-            "This should not happen that the decompressed data size is not equals to original size.");
-      }
-      return;
+              dst, dstOffset, uncompressedLen, src, src.position(), src.remaining());
+    } else if (!src.isDirect() && !dst.isDirect()) {
+      size =
+          Zstd.decompressByteArray(
+              dst.array(),
+              dst.arrayOffset() + dstOffset,
+              uncompressedLen,
+              src.array(),
+              src.arrayOffset() + src.position(),
+              src.remaining());
+    } else {
+      throw new IllegalStateException(
+          "Zstd only supports the same type of bytebuffer decompression.");
     }
-
-    if (!src.isDirect() && !dst.isDirect()) {
-      Zstd.decompressByteArray(
-          dst.array(),
-          dstOffset,
-          uncompressedLen,
-          src.array(),
-          src.position(),
-          src.limit() - src.position());
-      return;
+    if (size != uncompressedLen) {
+      throw new RssException(
+          "Unexpected decompressed size: expected " + uncompressedLen + ", got " + size);
     }
-
-    throw new IllegalStateException(
-        "Zstd only supports the same type of bytebuffer decompression.");
   }
 
   @Override
@@ -100,10 +98,10 @@ public class ZstdCodec extends Codec {
             (int)
                 Zstd.compressByteArray(
                     dest.array(),
-                    dest.position(),
+                    dest.arrayOffset() + destOff,
                     dest.remaining(),
                     src.array(),
-                    src.position(),
+                    src.arrayOffset() + src.position(),
                     src.remaining(),
                     compressionLevel);
         dest.position(destOff + compressedSize);
