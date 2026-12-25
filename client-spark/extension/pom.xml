@@ -93,6 +93,11 @@
             <artifactId>rss-client-spark-common</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.apache.hadoop</groupId>
+            <artifactId>${hadoop.artifact.core}</artifactId>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
 
     <build>
