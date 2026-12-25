@@ -119,14 +119,14 @@ public abstract class SingleStorageManager implements StorageManager {
   @Override
   public boolean canWrite(ShuffleDataFlushEvent event) {
     try {
-      Storage storage = selectStorage(event);
-      // if storage is null, appId may not be registered
-      return storage != null && storage.canWrite();
+      return canWriteInternal(event);
     } catch (Exception e) {
-      LOG.warn("Exception happened when select storage", e);
+      LOG.warn("Exception happened when checking whether storage can write", e);
       return false;
     }
   }
+
+  protected abstract boolean canWriteInternal(ShuffleDataFlushEvent event);
 
   public StorageWriteMetrics createStorageWriteMetrics(
       ShuffleDataFlushEvent event, long writeTime) {

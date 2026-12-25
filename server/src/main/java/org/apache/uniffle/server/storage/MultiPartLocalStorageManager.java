@@ -53,10 +53,9 @@ public class MultiPartLocalStorageManager extends LocalStorageManager {
   @Override
   public Storage selectStorage(ShuffleDataFlushEvent event) {
     if (getStorages().size() == 1) {
-      if (event.getUnderStorage() == null) {
-        event.setUnderStorage(getStorages().get(0));
-      }
-      return getStorages().get(0);
+      LocalStorage storage = getStorages().get(0);
+      event.setUnderStorage(storage);
+      return storage;
     }
     String appId = event.getAppId();
     int shuffleId = event.getShuffleId();
@@ -74,9 +73,7 @@ public class MultiPartLocalStorageManager extends LocalStorageManager {
               event);
         }
       } else {
-        if (event.getUnderStorage() == null) {
-          event.setUnderStorage(storage);
-        }
+        event.setUnderStorage(storage);
         return storage;
       }
     }
@@ -87,17 +84,15 @@ public class MultiPartLocalStorageManager extends LocalStorageManager {
             .filter(x -> x.canWrite() && !x.isCorrupted())
             .collect(Collectors.toList());
 
-    if (candidates.size() == 0) {
+    if (candidates.isEmpty()) {
+      event.setUnderStorage(null);
       return null;
     }
     final LocalStorage selectedStorage =
         candidates.get(
             ShuffleStorageUtils.getStorageIndex(candidates.size(), appId, shuffleId, partitionId));
-    if (storage == null || storage.isCorrupted() || event.getUnderStorage() == null) {
-      event.setUnderStorage(selectedStorage);
-      return selectedStorage;
-    }
-    return storage;
+    event.setUnderStorage(selectedStorage);
+    return selectedStorage;
   }
 
   @Override
@@ -109,6 +104,18 @@ public class MultiPartLocalStorageManager extends LocalStorageManager {
     int storageId = event.getStorageId();
     // TODO(baoloongmao): check AOOB exception
     return idToStorages.get(storageId);
+  }
+
+  @Override
+  protected boolean canWriteInternal(ShuffleDataFlushEvent event) {
+    if (getStorages().size() == 1) {
+      return getStorages().get(0).canWrite();
+    }
+    LocalStorage storage = getStorages().get((int) (event.getEventId() % getStorages().size()));
+    if (storage != null && !storage.isCorrupted()) {
+      return storage.canWrite();
+    }
+    return getStorages().stream().anyMatch(x -> x.canWrite() && !x.isCorrupted());
   }
 
   @Override

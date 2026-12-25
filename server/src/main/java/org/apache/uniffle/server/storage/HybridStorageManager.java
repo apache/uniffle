@@ -34,6 +34,8 @@ import org.apache.uniffle.server.ShuffleDataReadEvent;
 import org.apache.uniffle.server.ShuffleServerConf;
 import org.apache.uniffle.server.event.PurgeEvent;
 import org.apache.uniffle.server.storage.hybrid.StorageManagerSelector;
+import org.apache.uniffle.storage.common.HadoopStorage;
+import org.apache.uniffle.storage.common.LocalStorage;
 import org.apache.uniffle.storage.common.Storage;
 import org.apache.uniffle.storage.handler.api.ShuffleWriteHandler;
 
@@ -137,8 +139,17 @@ public class HybridStorageManager implements StorageManager {
 
   @Override
   public boolean write(Storage storage, ShuffleWriteHandler handler, ShuffleDataFlushEvent event) {
-    StorageManager underStorageManager = selectStorageManager(event);
+    StorageManager underStorageManager = getStorageManagerByStorage(storage, event);
     return underStorageManager.write(storage, handler, event);
+  }
+
+  private StorageManager getStorageManagerByStorage(Storage storage, ShuffleDataFlushEvent event) {
+    if (storage instanceof LocalStorage) {
+      return warmStorageManager;
+    } else if (storage instanceof HadoopStorage) {
+      return coldStorageManager;
+    }
+    return selectStorageManager(event);
   }
 
   public void start() {}
