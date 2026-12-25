@@ -17,6 +17,8 @@
 
 package org.apache.uniffle.common.rpc;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import io.grpc.ForwardingServerCall;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
@@ -29,6 +31,7 @@ public class MonitoringServerCall<R, S>
 
   private final String methodName;
   private final GRPCMetrics grpcMetrics;
+  private final AtomicBoolean counterDecremented = new AtomicBoolean(false);
 
   protected MonitoringServerCall(
       ServerCall<R, S> delegate, String methodName, GRPCMetrics grpcMetrics) {
@@ -39,9 +42,13 @@ public class MonitoringServerCall<R, S>
 
   @Override
   public void close(Status status, Metadata responseHeaders) {
-    try {
-      super.close(status, responseHeaders);
-    } finally {
+    // Decrement before sending trailers so callers observing the response see the updated gauge.
+    decCounterOnce();
+    super.close(status, responseHeaders);
+  }
+
+  void decCounterOnce() {
+    if (counterDecremented.compareAndSet(false, true)) {
       grpcMetrics.decCounter(methodName);
     }
   }

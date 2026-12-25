@@ -23,13 +23,64 @@ import io.grpc.ServerCall;
 public class MonitoringServerCallListener<R> extends ForwardingServerCallListener<R> {
 
   private final ServerCall.Listener<R> delegate;
+  private final MonitoringServerCall<R, ?> monitoringServerCall;
 
-  public MonitoringServerCallListener(ServerCall.Listener<R> delegate) {
+  public MonitoringServerCallListener(
+      ServerCall.Listener<R> delegate, MonitoringServerCall<R, ?> monitoringServerCall) {
     this.delegate = delegate;
+    this.monitoringServerCall = monitoringServerCall;
   }
 
   @Override
   protected ServerCall.Listener<R> delegate() {
     return delegate;
+  }
+
+  @Override
+  public void onMessage(R message) {
+    try {
+      super.onMessage(message);
+    } catch (Throwable t) {
+      monitoringServerCall.decCounterOnce();
+      throw t;
+    }
+  }
+
+  @Override
+  public void onHalfClose() {
+    try {
+      super.onHalfClose();
+    } catch (Throwable t) {
+      monitoringServerCall.decCounterOnce();
+      throw t;
+    }
+  }
+
+  @Override
+  public void onReady() {
+    try {
+      super.onReady();
+    } catch (Throwable t) {
+      monitoringServerCall.decCounterOnce();
+      throw t;
+    }
+  }
+
+  @Override
+  public void onComplete() {
+    try {
+      super.onComplete();
+    } finally {
+      monitoringServerCall.decCounterOnce();
+    }
+  }
+
+  @Override
+  public void onCancel() {
+    try {
+      super.onCancel();
+    } finally {
+      monitoringServerCall.decCounterOnce();
+    }
   }
 }
