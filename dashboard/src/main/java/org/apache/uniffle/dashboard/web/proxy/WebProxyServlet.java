@@ -22,6 +22,8 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import com.google.common.base.Preconditions;
+import org.eclipse.jetty.client.api.Request;
+import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.proxy.ProxyServlet;
 import org.slf4j.Logger;
@@ -38,12 +40,24 @@ public class WebProxyServlet extends ProxyServlet {
   private static final String REQUEST_SERVER_TYPE_COORDINATOR = "coordinator";
 
   private static final String REQUEST_SERVER_TYPE_SERVER = "server";
-  private Map<String, String> coordinatorServerAddressesMap;
+  private final Map<String, String> coordinatorServerAddressesMap;
+  private final boolean dashboardAuthEnabled;
 
-  public WebProxyServlet(Map<String, String> coordinatorServerAddressesMap) {
+  public WebProxyServlet(
+      Map<String, String> coordinatorServerAddressesMap, boolean dashboardAuthEnabled) {
     Preconditions.checkArgument(
         !coordinatorServerAddressesMap.isEmpty(), "No coordinator server address found.");
     this.coordinatorServerAddressesMap = coordinatorServerAddressesMap;
+    this.dashboardAuthEnabled = dashboardAuthEnabled;
+  }
+
+  @Override
+  protected void copyRequestHeaders(HttpServletRequest clientRequest, Request proxyRequest) {
+    super.copyRequestHeaders(clientRequest, proxyRequest);
+    if (dashboardAuthEnabled) {
+      // The incoming credentials authenticate the browser to this dashboard only.
+      proxyRequest.getHeaders().remove(HttpHeader.AUTHORIZATION);
+    }
   }
 
   @Override

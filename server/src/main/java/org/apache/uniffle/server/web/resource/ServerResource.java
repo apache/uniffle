@@ -51,8 +51,7 @@ public class ServerResource extends BaseResource {
           List<ServerConfVO> serverConfVOs = new ArrayList<>();
           for (Map.Entry<String, Object> stringObjectEntry : allEntry) {
             ServerConfVO result =
-                new ServerConfVO(
-                    stringObjectEntry.getKey(), String.valueOf(stringObjectEntry.getValue()));
+                new ServerConfVO(stringObjectEntry.getKey(), displayConfigValue(stringObjectEntry));
             serverConfVOs.add(result);
           }
           return serverConfVOs;

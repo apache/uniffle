@@ -17,9 +17,18 @@
 
 package org.apache.uniffle.common.web.resource;
 
+import java.util.Map;
 import java.util.concurrent.Callable;
 
+import org.apache.uniffle.common.config.RssBaseConf;
+
 public abstract class BaseResource {
+  protected static String displayConfigValue(Map.Entry<String, Object> entry) {
+    return RssBaseConf.REST_AUTHORIZATION_CREDENTIALS.key().equalsIgnoreCase(entry.getKey())
+        ? "********"
+        : String.valueOf(entry.getValue());
+  }
+
   protected <T> Response<T> execute(Callable<T> callable) {
     try {
       return Response.success(callable.call());

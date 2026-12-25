@@ -53,7 +53,7 @@ public class DashboardResource extends BaseResource {
           for (Map.Entry<String, Object> stringObjectEntry : allEntry) {
             DashboardConfVO result =
                 new DashboardConfVO(
-                    stringObjectEntry.getKey(), String.valueOf(stringObjectEntry.getValue()));
+                    stringObjectEntry.getKey(), displayConfigValue(stringObjectEntry));
             dashboardConfVOs.add(result);
           }
           return dashboardConfVOs;

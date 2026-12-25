@@ -137,15 +137,22 @@ AccessQuotaChecker is a checker when the number of concurrent tasks submitted by
 
 ## RESTful API
 
-### Enable Authorization
-The RESTful API supports Basic authorization. we can enable it by setting `rss.http.basic.authorizationCredentials` to a not empty string.
-After enabling Basic authorization, you need to add credentials to the header when requesting some interfaces, such as the decommissioning interface.
-For Basic authentication the credentials are constructed by first combining the username and the password with
-a colon (uniffle:uniffle123) , and then by encoding the resulting string in base64 (dW5pZmZsZTp1bmlmZmxlMTIz).
-#### Example cURL:
->```bash
->curl -X POST -H 'Authorization: Basic dW5pZmZsZTp1bmlmZmxlMTIz' -H "Content-Type: application/json" http://localhost:19998/api/server/decommission  -d '{"serverIds": ["127.0.0.1-19999"]}'
->```
+### HTTP Basic authentication
+
+Set `rss.http.basic.authorizationCredentials` in the Coordinator configuration to the
+Base64 encoding of `username:password`. Use a non-empty username and password.
+Omit the setting to leave authentication disabled. An empty or malformed value
+prevents startup. Restart the component after changing its credentials.
+
+When enabled, **all HTTP requests** require credentials, including read-only
+requests and metrics scrapes. Update HTTP clients and monitoring jobs before
+enabling authentication. Use HTTPS to protect credentials in transit.
+
+For example, curl prompts for the password when given only a username.
+
+```bash
+curl --user "$RSS_USER" https://coordinator.example.org/api/server/nodes
+```
 
 ### Fetch single shuffle server
 

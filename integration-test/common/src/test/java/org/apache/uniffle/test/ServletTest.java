@@ -19,8 +19,12 @@ package org.apache.uniffle.test;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,7 +61,9 @@ import org.apache.uniffle.server.ShuffleServer;
 import org.apache.uniffle.server.ShuffleServerConf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ServletTest extends IntegrationTestBase {
@@ -77,6 +83,8 @@ public class ServletTest extends IntegrationTestBase {
   private static final String AUTHORIZATION_CREDENTIALS = "dW5pZmZsZTp1bmlmZmxlMTIz";
   private static final Map<String, String> authorizationHeader =
       ImmutableMap.of("Authorization", "Basic " + AUTHORIZATION_CREDENTIALS);
+  private static final String SERVER_CREDENTIALS =
+      Base64.getEncoder().encodeToString("server:test-only".getBytes(StandardCharsets.UTF_8));
   private static CoordinatorServer coordinatorServer;
   private ObjectMapper objectMapper = new ObjectMapper();
 
@@ -84,6 +92,8 @@ public class ServletTest extends IntegrationTestBase {
     ShuffleServerConf shuffleServerConf =
         shuffleServerConfWithoutPort(subDirIndex, tmpDir, ServerType.GRPC_NETTY);
     shuffleServerConf.set(ShuffleServerConf.SERVER_DECOMMISSION_SHUTDOWN, false);
+    shuffleServerConf.setLong(ShuffleServerConf.DISK_CAPACITY, 100L * 1024 * 1024);
+    shuffleServerConf.set(RssBaseConf.REST_AUTHORIZATION_CREDENTIALS, SERVER_CREDENTIALS);
     storeShuffleServerConf(shuffleServerConf);
   }
 
@@ -109,11 +119,80 @@ public class ServletTest extends IntegrationTestBase {
   }
 
   @Test
+  public void testHttpAuthentication() throws Exception {
+    ShuffleServer server = nettyShuffleServers.get(0);
+    String nodes = String.format(NODES_URL, coordinatorHttpPort);
+    String metrics = "http://127.0.0.1:" + server.getJettyPort() + "/metrics/server";
+    for (String url : Arrays.asList(nodes, metrics)) {
+      assertStatus(url, null, HttpURLConnection.HTTP_UNAUTHORIZED);
+    }
+    assertStatus(nodes, SERVER_CREDENTIALS, HttpURLConnection.HTTP_UNAUTHORIZED);
+    assertStatus(metrics, AUTHORIZATION_CREDENTIALS, HttpURLConnection.HTTP_UNAUTHORIZED);
+    assertStatus(nodes, AUTHORIZATION_CREDENTIALS, HttpURLConnection.HTTP_OK);
+    assertStatus(metrics, SERVER_CREDENTIALS, HttpURLConnection.HTTP_OK);
+  }
+
+  private static void assertStatus(String url, String credentials, int status) throws IOException {
+    HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+    try {
+      if (credentials != null) {
+        connection.setRequestProperty("Authorization", "Basic " + credentials);
+      }
+      assertEquals(status, connection.getResponseCode());
+      if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {
+        assertEquals(
+            "Basic realm=\"Apache Uniffle\"", connection.getHeaderField("WWW-Authenticate"));
+      }
+    } finally {
+      connection.disconnect();
+    }
+  }
+
+  @Test
+  public void testConfigHidesHttpCredentials() throws IOException {
+    String coordinator =
+        TestUtils.httpGet(
+            String.format(URL_PREFIX, coordinatorHttpPort) + "coordinator/conf",
+            authorizationHeader);
+    String server =
+        TestUtils.httpGet(
+            String.format(URL_PREFIX, nettyShuffleServers.get(0).getJettyPort())
+                + "shuffleServer/conf",
+            ImmutableMap.of("Authorization", "Basic " + SERVER_CREDENTIALS));
+    assertTrue(coordinator.contains("********"));
+    assertFalse(coordinator.contains(AUTHORIZATION_CREDENTIALS));
+    assertTrue(server.contains("********"));
+    assertFalse(server.contains(SERVER_CREDENTIALS));
+  }
+
+  @Test
+  public void testConfigUpdateRequiresAuthentication() throws IOException {
+    ShuffleServer server = nettyShuffleServers.get(0);
+    String url =
+        String.format(URL_PREFIX, server.getJettyPort()) + "shuffleServer/conf/ops/temp/update";
+    String key = "rss.test.http.auth";
+    String update = "{\"update\":{\"" + key + "\":\"updated\"}}";
+    ShuffleServerConf conf = server.getShuffleServerConf();
+    try {
+      assertEquals("Authentication Failed", TestUtils.httpPost(url, update));
+      assertNull(conf.getString(key, null));
+      assertEquals("Authentication Failed", TestUtils.httpPost(url, update, authorizationHeader));
+      assertNull(conf.getString(key, null));
+      TestUtils.httpPost(
+          url, update, ImmutableMap.of("Authorization", "Basic " + SERVER_CREDENTIALS));
+      assertEquals("updated", conf.getString(key, null));
+    } finally {
+      conf.remove(key);
+    }
+  }
+
+  @Test
   public void testGetSingleNode() throws Exception {
     ShuffleServer shuffleServer = nettyShuffleServers.get(0);
     String content =
         TestUtils.httpGet(
-            String.format(SINGLE_NODE_URL, coordinatorHttpPort, shuffleServer.getId()));
+            String.format(SINGLE_NODE_URL, coordinatorHttpPort, shuffleServer.getId()),
+            authorizationHeader);
     Response<HashMap<String, Object>> response =
         objectMapper.readValue(content, new TypeReference<Response<HashMap<String, Object>>>() {});
     HashMap<String, Object> server = response.getData();
@@ -126,7 +205,8 @@ public class ServletTest extends IntegrationTestBase {
 
   @Test
   public void testNodesServlet() throws Exception {
-    String content = TestUtils.httpGet(String.format(NODES_URL, coordinatorHttpPort));
+    String content =
+        TestUtils.httpGet(String.format(NODES_URL, coordinatorHttpPort), authorizationHeader);
     Response<List<HashMap<String, Object>>> response =
         objectMapper.readValue(
             content, new TypeReference<Response<List<HashMap<String, Object>>>>() {});
@@ -155,7 +235,8 @@ public class ServletTest extends IntegrationTestBase {
       List<String> shuffleIds = new ArrayList<>();
       Response<List<HashMap<String, Object>>> response =
           objectMapper.readValue(
-              TestUtils.httpGet(String.format(LOSTNODES_URL, coordinatorHttpPort)),
+              TestUtils.httpGet(
+                  String.format(LOSTNODES_URL, coordinatorHttpPort), authorizationHeader),
               new TypeReference<Response<List<HashMap<String, Object>>>>() {});
       List<HashMap<String, Object>> serverList = response.getData();
       for (HashMap<String, Object> stringObjectHashMap : serverList) {
@@ -177,7 +258,8 @@ public class ServletTest extends IntegrationTestBase {
               Response<List<HashMap<String, Object>>> response =
                   objectMapper.readValue(
                       TestUtils.httpGet(
-                          String.format(DECOMMISSIONEDNODES_URL, coordinatorHttpPort)),
+                          String.format(DECOMMISSIONEDNODES_URL, coordinatorHttpPort),
+                          authorizationHeader),
                       new TypeReference<Response<List<HashMap<String, Object>>>>() {});
               List<HashMap<String, Object>> serverList = response.getData();
               for (HashMap<String, Object> stringObjectHashMap : serverList) {
@@ -202,7 +284,9 @@ public class ServletTest extends IntegrationTestBase {
             () -> {
               Response<List<HashMap<String, Object>>> response =
                   objectMapper.readValue(
-                      TestUtils.httpGet(String.format(UNHEALTHYNODES_URL, coordinatorHttpPort)),
+                      TestUtils.httpGet(
+                          String.format(UNHEALTHYNODES_URL, coordinatorHttpPort),
+                          authorizationHeader),
                       new TypeReference<Response<List<HashMap<String, Object>>>>() {});
               List<HashMap<String, Object>> serverList = response.getData();
               if (serverList.size() != 2) {

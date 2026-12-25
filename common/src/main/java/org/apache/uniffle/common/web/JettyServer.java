@@ -80,7 +80,7 @@ public class JettyServer {
         httpConfig,
         conf.getLong(RssBaseConf.JETTY_HTTP_IDLE_TIMEOUT));
 
-    setRootServletHandler();
+    setRootServletHandler(conf);
 
     if (conf.getBoolean(RssBaseConf.JETTY_SSL_ENABLE)) {
       addHttpsConnector(httpConfig, conf);
@@ -144,10 +144,10 @@ public class JettyServer {
     server.addConnector(sslConnector);
   }
 
-  private void setRootServletHandler() {
+  private void setRootServletHandler(RssBaseConf conf) {
     servletContextHandler = new ServletContextHandler();
     servletContextHandler.setContextPath("/");
-    server.setHandler(servletContextHandler);
+    server.setHandler(BasicAuthenticationHandler.wrap(conf, servletContextHandler));
     servletHolder = servletContextHandler.addServlet(ServletContainer.class, "/*");
   }
 

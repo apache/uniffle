@@ -71,6 +71,14 @@ This document will introduce how to deploy Uniffle shuffle servers.
    ```
 
 ## Configuration
+
+To require HTTP Basic authentication, set `rss.http.basic.authorizationCredentials`
+in `server.conf` to the Base64 encoding of `username:password` and restart the server.
+Leave it unset to keep authentication disabled. Use HTTPS for authenticated requests.
+All HTTP endpoints require credentials when enabled, including `/metrics/server`.
+Check that monitoring clients and the Kubernetes Operator can authenticate before
+enabling this setting. It does not affect gRPC or Netty shuffle traffic.
+
 | Property Name                                            | Default                                                                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 |----------------------------------------------------------|------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | rss.coordinator.quorum                                   | -                                                                      | Coordinator quorum                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |

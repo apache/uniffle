@@ -31,9 +31,16 @@ public class TestUtils {
   private TestUtils() {}
 
   public static String httpGet(String urlString) throws IOException {
+    return httpGet(urlString, null);
+  }
+
+  public static String httpGet(String urlString, Map<String, String> headers) throws IOException {
     URL url = new URL(urlString);
     HttpURLConnection conn = (HttpURLConnection) url.openConnection();
     conn.setRequestMethod("GET");
+    if (headers != null) {
+      headers.forEach(conn::setRequestProperty);
+    }
     return getResponseStr(conn);
   }
 

@@ -61,7 +61,7 @@ public class CoordinatorServerResource extends BaseResource {
           for (Map.Entry<String, Object> stringObjectEntry : allEntry) {
             CoordinatorConfVO result =
                 new CoordinatorConfVO(
-                    stringObjectEntry.getKey(), String.valueOf(stringObjectEntry.getValue()));
+                    stringObjectEntry.getKey(), displayConfigValue(stringObjectEntry));
             coordinatorConfVOs.add(result);
           }
           return coordinatorConfVOs;
