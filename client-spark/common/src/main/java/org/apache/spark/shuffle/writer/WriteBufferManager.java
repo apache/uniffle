@@ -534,6 +534,25 @@ public class WriteBufferManager extends MemoryConsumer {
     allocatedBytes.addAndGet(gotMem);
     int retry = 0;
     while (allocatedBytes.get() - usedBytes.get() < leastMem) {
+      retry++;
+      if (retry > requireMemoryRetryMax) {
+        taskMemoryManager.showMemoryUsage();
+        String message =
+            "Can't get memory to cache shuffle data, request["
+                + askExecutorMemory
+                + "], got["
+                + gotMem
+                + "],"
+                + " WriteBufferManager allocated["
+                + allocatedBytes
+                + "] memory in use["
+                + usedBytes
+                + "]. It may be caused by shuffle server is full of data"
+                + " or consider to optimize 'spark.executor.memory',"
+                + " 'spark.rss.writer.buffer.spill.size'.";
+        LOG.error(message);
+        throw new RssException(message);
+      }
       LOG.info(
           "Can't get memory for now, sleep and try["
               + retry
@@ -550,25 +569,6 @@ public class WriteBufferManager extends MemoryConsumer {
       }
       gotMem = acquireMemory(askExecutorMemory);
       allocatedBytes.addAndGet(gotMem);
-      retry++;
-      if (retry > requireMemoryRetryMax) {
-        taskMemoryManager.showMemoryUsage();
-        String message =
-            "Can't get memory to cache shuffle data, request["
-                + askExecutorMemory
-                + "], got["
-                + gotMem
-                + "],"
-                + " WriteBufferManager allocated["
-                + allocatedBytes
-                + "] task used["
-                + used
-                + "]. It may be caused by shuffle server is full of data"
-                + " or consider to optimize 'spark.executor.memory',"
-                + " 'spark.rss.writer.buffer.spill.size'.";
-        LOG.error(message);
-        throw new RssException(message);
-      }
     }
   }
 
