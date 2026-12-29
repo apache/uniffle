@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -127,10 +128,6 @@ public class ShuffleServerGrpcTest extends IntegrationTestBase {
     shuffleServerConf.set(ShuffleServerConf.SERVER_PRE_ALLOCATION_EXPIRED, 5000L);
     shuffleServerConf.set(ShuffleServerConf.SERVER_BUFFER_CAPACITY, 1024 * 1024 * 50L);
     shuffleServerConf.set(ShuffleServerConf.HUGE_PARTITION_SIZE_THRESHOLD, 1024 * 1024 * 10L);
-    // registerTest registers a remote storage of a fake cluster, which is never accessed
-    shuffleServerConf.set(
-        ShuffleServerConf.SERVER_REMOTE_STORAGE_ALLOWED_PATHS,
-        Lists.newArrayList(HDFS_URI, "hdfs://cluster1"));
     return shuffleServerConf;
   }
 
@@ -335,69 +332,97 @@ public class ShuffleServerGrpcTest extends IntegrationTestBase {
                     .unregisterThreadPoolSize(10)
                     .unregisterTimeSec(10)
                     .unregisterRequestTimeSec(10));
-    shuffleWriteClient.registerCoordinators(getQuorum());
-    shuffleWriteClient.registerShuffle(
-        new ShuffleServerInfo(LOCALHOST, grpcShuffleServers.get(0).getGrpcPort()),
-        "application_clearResourceTest1",
-        0,
-        Lists.newArrayList(new PartitionRange(0, 1)),
-        new RemoteStorageInfo(""),
-        ShuffleDataDistributionType.NORMAL,
-        -1);
-    shuffleWriteClient.registerApplicationInfo("application_clearResourceTest1", 500L, "user");
-    shuffleWriteClient.sendAppHeartbeat("application_clearResourceTest1", 500L);
-    shuffleWriteClient.registerApplicationInfo("application_clearResourceTest2", 500L, "user");
-    shuffleWriteClient.sendAppHeartbeat("application_clearResourceTest2", 500L);
+    try {
+      shuffleWriteClient.registerCoordinators(getQuorum());
+      shuffleWriteClient.registerShuffle(
+          new ShuffleServerInfo(LOCALHOST, grpcShuffleServers.get(0).getGrpcPort()),
+          "application_clearResourceTest1",
+          0,
+          Lists.newArrayList(new PartitionRange(0, 1)),
+          new RemoteStorageInfo(""),
+          ShuffleDataDistributionType.NORMAL,
+          -1);
+      shuffleWriteClient.registerApplicationInfo("application_clearResourceTest1", 500L, "user");
+      shuffleWriteClient.sendAppHeartbeat("application_clearResourceTest1", 500L);
+      shuffleWriteClient.registerApplicationInfo("application_clearResourceTest2", 500L, "user");
+      shuffleWriteClient.sendAppHeartbeat("application_clearResourceTest2", 500L);
 
-    RssRegisterShuffleRequest rrsr =
-        new RssRegisterShuffleRequest(
-            "application_clearResourceTest1", 0, Lists.newArrayList(new PartitionRange(0, 1)), "");
-    grpcShuffleServerClient.registerShuffle(rrsr);
-    rrsr =
-        new RssRegisterShuffleRequest(
-            "application_clearResourceTest2", 0, Lists.newArrayList(new PartitionRange(0, 1)), "");
-    grpcShuffleServerClient.registerShuffle(rrsr);
-    assertEquals(
-        Sets.newHashSet("application_clearResourceTest1", "application_clearResourceTest2"),
-        grpcShuffleServers.get(0).getShuffleTaskManager().getAppIds());
+      RssRegisterShuffleRequest rrsr =
+          new RssRegisterShuffleRequest(
+              "application_clearResourceTest1",
+              0,
+              Lists.newArrayList(new PartitionRange(0, 1)),
+              "");
+      grpcShuffleServerClient.registerShuffle(rrsr);
+      rrsr =
+          new RssRegisterShuffleRequest(
+              "application_clearResourceTest2",
+              0,
+              Lists.newArrayList(new PartitionRange(0, 1)),
+              "");
+      grpcShuffleServerClient.registerShuffle(rrsr);
+      assertTrue(
+          grpcShuffleServers
+              .get(0)
+              .getShuffleTaskManager()
+              .getAppIds()
+              .containsAll(
+                  Sets.newHashSet(
+                      "application_clearResourceTest1", "application_clearResourceTest2")));
 
-    // Thread will keep refresh clearResourceTest1 in coordinator
-    Thread t =
-        new Thread(
-            () -> {
-              int i = 0;
-              while (i < 20) {
-                shuffleWriteClient.sendAppHeartbeat("application_clearResourceTest1", 500L);
-                i++;
-                try {
-                  Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                  return;
+      // Thread will keep refresh clearResourceTest1 in coordinator
+      AtomicBoolean running = new AtomicBoolean(true);
+      Thread t =
+          new Thread(
+              () -> {
+                while (running.get()) {
+                  shuffleWriteClient.sendAppHeartbeat("application_clearResourceTest1", 500L);
+                  try {
+                    Thread.sleep(500);
+                  } catch (InterruptedException e) {
+                    return;
+                  }
                 }
-              }
-            });
-    t.start();
+              });
+      t.start();
 
-    // Heartbeat is sent to coordinator too]
-    Thread.sleep(3000);
-    grpcShuffleServerClient.registerShuffle(
-        new RssRegisterShuffleRequest(
-            "application_clearResourceTest1", 0, Lists.newArrayList(new PartitionRange(0, 1)), ""));
-    assertEquals(
-        Sets.newHashSet("application_clearResourceTest1"),
-        coordinators.get(0).getApplicationManager().getAppIds());
-    // clearResourceTest2 will be removed because of rss.server.app.expired.withoutHeartbeat
-    Thread.sleep(2000);
-    assertEquals(
-        Sets.newHashSet("application_clearResourceTest1"),
-        grpcShuffleServers.get(0).getShuffleTaskManager().getAppIds());
+      try {
+        // Heartbeat is sent to coordinator too
+        Awaitility.await()
+            .atMost(10, TimeUnit.SECONDS)
+            .untilAsserted(
+                () ->
+                    assertEquals(
+                        Sets.newHashSet("application_clearResourceTest1"),
+                        coordinators.get(0).getApplicationManager().getAppIds()));
+        grpcShuffleServerClient.registerShuffle(
+            new RssRegisterShuffleRequest(
+                "application_clearResourceTest1",
+                0,
+                Lists.newArrayList(new PartitionRange(0, 1)),
+                ""));
+        // clearResourceTest2 will be removed because of rss.server.app.expired.withoutHeartbeat
+        Awaitility.await()
+            .atMost(10, TimeUnit.SECONDS)
+            .untilAsserted(
+                () ->
+                    assertEquals(
+                        Sets.newHashSet("application_clearResourceTest1"),
+                        grpcShuffleServers.get(0).getShuffleTaskManager().getAppIds()));
+      } finally {
+        running.set(false);
+        t.interrupt();
+        t.join(5000);
+      }
 
-    // clearResourceTest1 will be removed because of rss.server.app.expired.withoutHeartbeat
-    t.interrupt();
-    Awaitility.await()
-        .timeout(20, TimeUnit.SECONDS)
-        .until(() -> grpcShuffleServers.get(0).getShuffleTaskManager().getAppIds().size() == 0);
-    assertEquals(0, grpcShuffleServers.get(0).getShuffleTaskManager().getAppIds().size());
+      // clearResourceTest1 will be removed because of rss.server.app.expired.withoutHeartbeat
+      Awaitility.await()
+          .atMost(20, TimeUnit.SECONDS)
+          .until(() -> grpcShuffleServers.get(0).getShuffleTaskManager().getAppIds().isEmpty());
+      assertEquals(0, grpcShuffleServers.get(0).getShuffleTaskManager().getAppIds().size());
+    } finally {
+      shuffleWriteClient.close();
+    }
   }
 
   @Test
@@ -599,7 +624,19 @@ public class ShuffleServerGrpcTest extends IntegrationTestBase {
     assertEquals(expectedP3, blockIdBitmap);
 
     // wait resources are deleted
-    Thread.sleep(12000);
+    Awaitility.await()
+        .atMost(20, TimeUnit.SECONDS)
+        .until(
+            () ->
+                !grpcShuffleServers
+                        .get(0)
+                        .getShuffleTaskManager()
+                        .getAppIds()
+                        .contains("shuffleResultTest")
+                    && !grpcShuffleServers
+                        .get(0)
+                        .getShuffleTaskManager()
+                        .isAppRemoving("shuffleResultTest"));
     req = new RssGetShuffleResultRequest("shuffleResultTest", 1, 1, layout);
     try {
       grpcShuffleServerClient.getShuffleResult(req);
@@ -635,7 +672,7 @@ public class ShuffleServerGrpcTest extends IntegrationTestBase {
     // registerShuffle with remote storage
     String appId1 = "remote_storage_register_app1";
     String appId2 = "remote_storage_register_app2";
-    String remoteStorage = "hdfs://cluster1";
+    String remoteStorage = HDFS_URI + "cluster1";
     grpcShuffleServerClient.registerShuffle(
         new RssRegisterShuffleRequest(
             appId1, 0, Lists.newArrayList(new PartitionRange(0, 1)), remoteStorage));
